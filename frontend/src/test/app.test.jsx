@@ -7,6 +7,7 @@ import ProtectedRoute from '../components/routing/ProtectedRoute';
 import ProcurementForm from '../components/procurement/ProcurementForm';
 import { AuthContext } from '../context/AuthContext';
 import { ToastProvider } from '../context/ToastContext';
+import LandingPage from '../pages/LandingPage';
 import Login from '../pages/auth/Login';
 import BookSlot from '../pages/farmer/BookSlot';
 import FarmerDashboard from '../pages/farmer/FarmerDashboard';
@@ -227,5 +228,15 @@ describe('Frontend P0/P1 UI Tests', () => {
 
     expect(await screen.findByText('RCP-LDH-20261201-0001')).toBeInTheDocument();
     expect(screen.getByText(/record-keeping notice/i)).toBeInTheDocument();
+  });
+
+  it('renders public landing page with features, workflow, roles, and auth links', () => {
+    renderWithProviders(<LandingPage />, { authValue: { isAuthenticated: false, user: null, role: null } });
+
+    expect(screen.getByText(/zero-chaos grain procurement/i)).toBeInTheDocument();
+    expect(screen.getByText(/how mandiflow manages every grain delivery/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/ludhiana grain mandi/i).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole('link', { name: /register as farmer/i }).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByRole('link', { name: /sign in/i }).length).toBeGreaterThanOrEqual(1);
   });
 });

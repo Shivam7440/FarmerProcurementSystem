@@ -48,14 +48,19 @@ const Register = () => {
   return (
     <div className="flex min-h-screen items-center justify-center bg-cream p-4 sm:p-8">
       <div className="w-full max-w-2xl rounded-3xl border border-border bg-surface p-6 shadow-sm sm:p-8">
-        <div className="mb-6 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-forest text-lime">
-            <Sprout className="h-6 w-6" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-bold text-ink">Farmer Registration</h1>
-            <p className="text-sm text-muted">Register once to book mandi slots and track payments.</p>
-          </div>
+        <div className="mb-6 flex items-center justify-between gap-3">
+          <Link to="/" className="flex items-center gap-3">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-forest text-lime">
+              <Sprout className="h-6 w-6" />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold text-ink">Farmer Registration</h1>
+              <p className="text-sm text-muted">Register once to book mandi slots and track payments.</p>
+            </div>
+          </Link>
+          <Link to="/" className="text-xs font-semibold text-forest hover:underline">
+            Back to Home
+          </Link>
         </div>
 
         {serverError && (

@@ -42,7 +42,7 @@ const Login = () => {
   return (
     <div className="grid min-h-screen bg-cream lg:grid-cols-2">
       <div className="hidden flex-col justify-between bg-forest-dark p-10 text-white lg:flex">
-        <div className="flex items-center gap-3">
+        <Link to="/" className="flex items-center gap-3 w-fit">
           <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-lime text-forest-dark">
             <Sprout className="h-6 w-6" />
           </div>
@@ -50,7 +50,7 @@ const Login = () => {
             <div className="text-xl font-bold tracking-tight">MandiFlow</div>
             <div className="text-sm text-white/75">Smart Farmer Procurement System</div>
           </div>
-        </div>
+        </Link>
 
         <div className="max-w-md space-y-5">
           <span className="inline-flex items-center gap-2 rounded-full bg-forest px-3.5 py-1.5 text-xs font-semibold text-lime">
@@ -70,11 +70,16 @@ const Login = () => {
 
       <div className="flex items-center justify-center p-5 sm:p-8">
         <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-6 shadow-sm sm:p-8">
-          <div className="mb-6 flex items-center gap-3 lg:hidden">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest text-lime">
-              <Sprout className="h-6 w-6" />
-            </div>
-            <div className="text-lg font-bold text-ink">MandiFlow</div>
+          <div className="mb-6 flex items-center justify-between gap-3 lg:hidden">
+            <Link to="/" className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest text-lime">
+                <Sprout className="h-6 w-6" />
+              </div>
+              <div className="text-lg font-bold text-ink">MandiFlow</div>
+            </Link>
+            <Link to="/" className="text-xs font-semibold text-forest hover:underline">
+              Home
+            </Link>
           </div>
 
           <h2 className="text-2xl font-bold text-ink">Sign in to your account</h2>

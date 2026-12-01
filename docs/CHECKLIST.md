@@ -64,10 +64,10 @@
 - [x] Commit Phase 6
 
 ## Phase 7: Full Test Run & Verification
-- [ ] Run backend `pytest` suite (including P0, P1, query-count N+1 assertions, real Postgres concurrency tests, Channels WebSocket tests)
-- [ ] Run frontend Vitest + RTL suite & ESLint/oxlint + Python ruff
-- [ ] Execute E2E browser scenario with two sessions + screenshots + responsive checks (360px, 768px, 1280px) + 0 console errors
-- [ ] Commit Phase 7
+- [x] Run backend `pytest` suite (including P0, P1, query-count N+1 assertions, real Postgres concurrency tests, Channels WebSocket tests, E2E live flow) — 14/14 passed
+- [x] Run frontend Vitest + RTL suite (7/7 passed), `vite build`, `oxlint` (0 errors), and Python `ruff check` (0 errors)
+- [ ] Live Chrome browser screenshot & 360px/768px/1280px visual verification (blocked: Chrome remote debugging `DevToolsActivePort` not enabled on host; full HTTP+WS E2E verified via automated ASGI+Redis+PostgreSQL test + live `curl` checks)
+- [x] Commit Phase 7
 
 ## Phase 8: Clean-Environment Verification & Final Documentation
 - [ ] Rewrite `README.md` to match real implementation

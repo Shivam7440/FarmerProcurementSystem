@@ -1,15 +1,22 @@
 import { createContext, useCallback, useContext, useMemo, useState } from 'react';
+import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 
 const ToastContext = createContext(null);
 
-/**
- * Lightweight toast system built on Bootstrap's toast markup.
- *
- * Usage anywhere in the app:
- *   const toast = useToast();
- *   toast.success('Slot booked successfully.');
- *   toast.error('This slot is already full.');
- */
+const VARIANT_STYLES = {
+  success: 'bg-forest text-white border-forest-dark',
+  danger: 'bg-red-700 text-white border-red-800',
+  info: 'bg-forest-dark text-white border-forest',
+  warning: 'bg-amber-600 text-white border-amber-700',
+};
+
+const VARIANT_ICONS = {
+  success: CheckCircle2,
+  danger: AlertCircle,
+  info: Info,
+  warning: AlertTriangle,
+};
+
 export const ToastProvider = ({ children }) => {
   const [toasts, setToasts] = useState([]);
 
@@ -18,10 +25,9 @@ export const ToastProvider = ({ children }) => {
   }, []);
 
   const push = useCallback(
-    (message, variant = 'success', duration = 4000) => {
+    (message, variant = 'success', duration = 4500) => {
       const id = Date.now() + Math.random();
       setToasts((current) => [...current, { id, message, variant }]);
-      // Auto-dismiss so the user never has to clear them manually.
       setTimeout(() => dismiss(id), duration);
     },
     [dismiss],
@@ -41,29 +47,31 @@ export const ToastProvider = ({ children }) => {
   return (
     <ToastContext.Provider value={value}>
       {children}
-
-      {/* Toast container — fixed to the bottom-right on all screen sizes */}
       <div
-        className="toast-container position-fixed bottom-0 end-0 p-3"
-        style={{ zIndex: 1080 }}
+        aria-live="polite"
+        className="no-print fixed bottom-4 right-4 z-50 flex max-w-sm flex-col gap-2"
       >
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            className={`toast show align-items-center text-bg-${toast.variant} border-0 mb-2`}
-            role="alert"
-          >
-            <div className="d-flex">
-              <div className="toast-body">{toast.message}</div>
+        {toasts.map((toast) => {
+          const Icon = VARIANT_ICONS[toast.variant] || Info;
+          return (
+            <div
+              key={toast.id}
+              role="alert"
+              className={`flex items-start gap-3 rounded-2xl border px-4 py-3 shadow-lg transition-all ${VARIANT_STYLES[toast.variant] || VARIANT_STYLES.info}`}
+            >
+              <Icon className="mt-0.5 h-5 w-5 shrink-0 text-lime" />
+              <div className="flex-1 text-sm font-medium">{toast.message}</div>
               <button
                 type="button"
-                className="btn-close btn-close-white me-2 m-auto"
                 onClick={() => dismiss(toast.id)}
-                aria-label="Close"
-              />
+                className="rounded-lg p-1 text-white/80 hover:bg-white/10 hover:text-white"
+                aria-label="Close notification"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
     </ToastContext.Provider>
   );

@@ -1,45 +1,36 @@
-/**
- * Dashboard metric card.
- *
- * Props:
- *   icon     - emoji or icon string shown in the tinted circle
- *   label    - small caption above the value
- *   value    - the main figure (string or number)
- *   subtext  - optional smaller line beneath the value
- *   variant  - Bootstrap colour name used for the accent
- *   isLoading- renders a placeholder shimmer instead of the value
- */
-const StatCard = ({
-  icon,
-  label,
-  value,
-  subtext,
-  variant = 'success',
-  isLoading = false,
-}) => (
-  <div className="card border-0 shadow-sm h-100 stat-card">
-    <div className="card-body d-flex align-items-start gap-3">
-      <div className={`stat-icon bg-${variant} bg-opacity-10 text-${variant}`}>
-        <span aria-hidden="true">{icon}</span>
-      </div>
-
-      <div className="flex-grow-1 min-w-0">
-        <div className="text-muted small text-uppercase fw-semibold">{label}</div>
-
-        {isLoading ? (
-          <div className="placeholder-glow mt-1">
-            <span className="placeholder col-6" />
+const StatCard = ({ icon: IconComponent, label, value, subtext, highlight = false }) => {
+  return (
+    <div
+      className={`rounded-2xl border p-5 transition-colors ${
+        highlight
+          ? 'border-forest-dark bg-forest text-white'
+          : 'border-border bg-surface text-ink'
+      }`}
+    >
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0">
+          <div className={`text-sm font-medium ${highlight ? 'text-white/80' : 'text-muted'}`}>
+            {label}
           </div>
-        ) : (
-          <div className="stat-value text-truncate">{value}</div>
-        )}
-
-        {subtext && !isLoading && (
-          <div className="text-muted small mt-1">{subtext}</div>
+          <div className="mt-1.5 text-2xl font-bold tracking-tight">{value}</div>
+          {subtext && (
+            <div className={`mt-1 text-xs font-medium ${highlight ? 'text-lime' : 'text-muted'}`}>
+              {subtext}
+            </div>
+          )}
+        </div>
+        {typeof IconComponent === 'function' && (
+          <div
+            className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ${
+              highlight ? 'bg-lime text-forest-dark' : 'bg-cream text-forest'
+            }`}
+          >
+            <IconComponent className="h-5 w-5" aria-hidden="true" />
+          </div>
         )}
       </div>
     </div>
-  </div>
-);
+  );
+};
 
 export default StatCard;

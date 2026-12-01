@@ -1,26 +1,19 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { getErrorMessage } from '../services/api';
 
-/**
- * Generic data-fetching hook handling the three states every page needs:
- * loading, error, and data — plus a refetch function.
- *
- * Usage:
- *   const { data, isLoading, error, refetch } =
- *     useFetch(farmerService.getDashboard);
- *
- * `fetcher` must be a stable reference (defined outside the component or
- * wrapped in useCallback) to avoid an infinite fetch loop.
- */
 export const useFetch = (fetcher, { immediate = true } = {}) => {
   const [data, setData] = useState(null);
   const [isLoading, setIsLoading] = useState(immediate);
   const [error, setError] = useState('');
+  const fetcherRef = useRef(fetcher);
+
+  useEffect(() => {
+    fetcherRef.current = fetcher;
+  }, [fetcher]);
 
   const execute = useCallback(async () => {
     setIsLoading(true);
     setError('');
-
     try {
       const result = await fetcher();
       setData(result);
@@ -34,8 +27,29 @@ export const useFetch = (fetcher, { immediate = true } = {}) => {
   }, [fetcher]);
 
   useEffect(() => {
-    if (immediate) execute();
-  }, [execute, immediate]);
+    if (!immediate) return undefined;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => {
+        if (!cancelled) {
+          setIsLoading(true);
+          setError('');
+        }
+        return fetcher();
+      })
+      .then((result) => {
+        if (!cancelled) setData(result);
+      })
+      .catch((fetchError) => {
+        if (!cancelled) setError(getErrorMessage(fetchError));
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fetcher, immediate]);
 
   return { data, isLoading, error, refetch: execute, setData };
 };

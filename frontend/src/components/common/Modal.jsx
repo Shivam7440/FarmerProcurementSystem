@@ -1,53 +1,44 @@
 import { useEffect } from 'react';
+import { X } from 'lucide-react';
 
-/**
- * Lightweight, dependency-free modal (no Bootstrap JS bundle required).
- *
- * Usage:
- *   <Modal title="Add Centre" isOpen={isOpen} onClose={close}>
- *     <form>...</form>
- *   </Modal>
- *
- * Closes on Escape and on backdrop click. Body scroll is locked while open.
- */
-const Modal = ({ title, isOpen, onClose, children, size = '' }) => {
+const Modal = ({ isOpen, onClose, title, children, footer, maxWidth = 'max-w-lg' }) => {
   useEffect(() => {
     if (!isOpen) return undefined;
-
-    const handleKeyDown = (event) => {
-      if (event.key === 'Escape') onClose();
+    const handleKey = (e) => {
+      if (e.key === 'Escape') onClose();
     };
-
-    document.addEventListener('keydown', handleKeyDown);
-    document.body.style.overflow = 'hidden';
-
-    return () => {
-      document.removeEventListener('keydown', handleKeyDown);
-      document.body.style.overflow = '';
-    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
   }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
   return (
-    <div className="app-modal-backdrop" onMouseDown={onClose}>
-      <div
-        className={`app-modal-dialog ${size}`}
-        onMouseDown={(event) => event.stopPropagation()}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-      >
-        <div className="app-modal-header">
-          <h5 className="mb-0 fw-bold">{title}</h5>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ink/50 p-4 backdrop-blur-xs"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="modal-title"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div className={`w-full ${maxWidth} max-h-[90vh] overflow-y-auto rounded-2xl border border-border bg-surface shadow-xl`}>
+        <div className="flex items-center justify-between border-b border-border px-5 py-4">
+          <h3 id="modal-title" className="text-lg font-bold text-ink">
+            {title}
+          </h3>
           <button
             type="button"
-            className="btn-close"
             onClick={onClose}
-            aria-label="Close"
-          />
+            className="rounded-lg p-1.5 text-muted hover:bg-cream hover:text-ink cursor-pointer"
+            aria-label="Close modal"
+          >
+            <X className="h-5 w-5" />
+          </button>
         </div>
-        <div className="app-modal-body">{children}</div>
+        <div className="p-5">{children}</div>
+        {footer && <div className="flex flex-wrap justify-end gap-2 border-t border-border px-5 py-4">{footer}</div>}
       </div>
     </div>
   );

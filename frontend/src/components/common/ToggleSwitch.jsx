@@ -1,20 +1,21 @@
-/**
- * Accessible on/off toggle used for the centre and slot active-status
- * controls.
- */
 const ToggleSwitch = ({ checked, onChange, disabled = false, label }) => (
-  <div className="form-check form-switch">
-    <input
-      className="form-check-input"
-      type="checkbox"
-      role="switch"
-      checked={checked}
-      disabled={disabled}
-      onChange={(event) => onChange(event.target.checked)}
-      style={{ cursor: disabled ? 'wait' : 'pointer' }}
+  <button
+    type="button"
+    role="switch"
+    aria-checked={Boolean(checked)}
+    aria-label={label || 'Toggle status'}
+    disabled={disabled}
+    onClick={() => onChange(!checked)}
+    className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full border transition-colors cursor-pointer disabled:opacity-50 ${
+      checked ? 'border-forest bg-forest' : 'border-border bg-stone-300'
+    }`}
+  >
+    <span
+      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
+        checked ? 'translate-x-6' : 'translate-x-1'
+      }`}
     />
-    {label && <label className="form-check-label small">{label}</label>}
-  </div>
+  </button>
 );
 
 export default ToggleSwitch;

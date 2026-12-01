@@ -1,19 +1,10 @@
-/**
- * Consistent page title block with optional right-hand action area.
- *
- * Usage:
- *   <PageHeader title="My Bookings" subtitle="All your procurement slots">
- *     <button className="btn btn-agri">Book a Slot</button>
- *   </PageHeader>
- */
 const PageHeader = ({ title, subtitle, children }) => (
-  <div className="d-flex flex-wrap justify-content-between align-items-center gap-3 mb-4">
-    <div>
-      <h1 className="h3 fw-bold mb-1">{title}</h1>
-      {subtitle && <p className="text-muted mb-0">{subtitle}</p>}
+  <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+    <div className="min-w-0">
+      <h1 className="text-2xl font-bold tracking-tight text-ink sm:text-3xl">{title}</h1>
+      {subtitle && <p className="mt-1 text-sm text-muted sm:text-base">{subtitle}</p>}
     </div>
-
-    {children && <div className="d-flex gap-2">{children}</div>}
+    {children && <div className="flex flex-wrap items-center gap-2.5">{children}</div>}
   </div>
 );
 

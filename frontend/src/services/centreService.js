@@ -1,47 +1,42 @@
 import api from './api';
 
-/**
- * Procurement centre API calls.
- */
 export const centreService = {
-  list: async ({ q, isActive, page = 1, pageSize = 20 } = {}) => {
-    const { data } = await api.get('/centres/', {
-      params: {
-        q: q || undefined,
-        is_active: isActive === undefined ? undefined : isActive,
-        page,
-        page_size: pageSize,
-      },
-    });
-    return data.data; // { centres, pagination }
+  async list({ q, isActive, district, ordering, page = 1, pageSize = 20 } = {}) {
+    const params = { page, page_size: pageSize };
+    if (q) params.q = q;
+    if (isActive !== undefined && isActive !== '') params.is_active = isActive;
+    if (district) params.district = district;
+    if (ordering) params.ordering = ordering;
+    const { data } = await api.get('/centres/', { params });
+    return data.data;
   },
 
-  listActive: async () => {
+  async listActive() {
     const { data } = await api.get('/centres/active/');
     return data.data.centres;
   },
 
-  get: async (id) => {
+  async get(id) {
     const { data } = await api.get(`/centres/${id}/`);
     return data.data;
   },
 
-  create: async (payload) => {
+  async create(payload) {
     const { data } = await api.post('/centres/', payload);
     return data.data;
   },
 
-  update: async (id, payload) => {
+  async update(id, payload) {
     const { data } = await api.put(`/centres/${id}/`, payload);
     return data.data;
   },
 
-  setStatus: async (id, isActive) => {
+  async setStatus(id, isActive) {
     const { data } = await api.put(`/centres/${id}/status/`, { is_active: isActive });
     return data.data;
   },
 
-  remove: async (id) => {
+  async remove(id) {
     const { data } = await api.delete(`/centres/${id}/`);
     return data;
   },

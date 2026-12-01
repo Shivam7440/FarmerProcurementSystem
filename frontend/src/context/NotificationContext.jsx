@@ -5,12 +5,6 @@ import { useToast } from './ToastContext';
 
 const NotificationContext = createContext(null);
 
-/**
- * App-wide notification state, backed by the WebSocket hook.
- * Wraps the whole authenticated app so the navbar bell (always visible)
- * and the Notifications page (Step 12, section 13) share one connection
- * and one unread count instead of each opening their own socket.
- */
 export const NotificationProvider = ({ children }) => {
   const { isAuthenticated } = useAuth();
   const toast = useToast();
@@ -23,14 +17,11 @@ export const NotificationProvider = ({ children }) => {
     resetUnreadCount,
   } = useNotificationSocket(isAuthenticated);
 
-  // Surface new notifications as a toast too, so they're noticeable even
-  // if the user isn't looking at the bell right now.
   useEffect(() => {
     if (latestNotification) {
-      toast.info(`🔔 ${latestNotification.title}: ${latestNotification.message}`);
+      toast.info(`${latestNotification.title}: ${latestNotification.message}`);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latestNotification]);
+  }, [latestNotification, toast]);
 
   const value = {
     unreadCount,

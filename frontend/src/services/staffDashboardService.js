@@ -1,20 +1,23 @@
 import api from './api';
 
 export const staffDashboardService = {
-  getDashboard: async () => {
+  async getDashboard() {
     const { data } = await api.get('/farmers/staff-dashboard/');
     return data.data;
   },
 
-  listFarmers: async ({ q, page = 1, pageSize = 20 } = {}) => {
-    const { data } = await api.get('/farmers/directory/', {
-      params: { q: q || undefined, page, page_size: pageSize },
-    });
-    return data.data; // { farmers, pagination }
+  async listFarmers({ q, district, village, ordering, page = 1, pageSize = 20 } = {}) {
+    const params = { page, page_size: pageSize };
+    if (q) params.q = q;
+    if (district) params.district = district;
+    if (village) params.village = village;
+    if (ordering) params.ordering = ordering;
+    const { data } = await api.get('/farmers/directory/', { params });
+    return data.data;
   },
 
-  getFarmer: async (id) => {
-    const { data } = await api.get(`/farmers/directory/${id}/`);
+  async getFarmerDetail(farmerId) {
+    const { data } = await api.get(`/farmers/directory/${farmerId}/`);
     return data.data;
   },
 };

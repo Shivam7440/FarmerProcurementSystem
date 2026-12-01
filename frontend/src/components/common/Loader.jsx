@@ -1,16 +1,13 @@
-/**
- * Full-height centred spinner, used while auth state or page data loads.
- */
+import { Loader2 } from 'lucide-react';
+
 const Loader = ({ message = 'Loading...', fullPage = true }) => (
   <div
-    className={`d-flex flex-column align-items-center justify-content-center ${
-      fullPage ? 'min-vh-100' : 'py-5'
+    className={`flex flex-col items-center justify-center gap-3 text-muted ${
+      fullPage ? 'min-h-[60vh]' : 'py-10'
     }`}
   >
-    <div className="spinner-border text-success" role="status">
-      <span className="visually-hidden">Loading</span>
-    </div>
-    <p className="text-muted mt-3 mb-0">{message}</p>
+    <Loader2 className="h-8 w-8 animate-spin text-forest" aria-hidden="true" />
+    <span className="text-sm font-medium">{message}</span>
   </div>
 );
 

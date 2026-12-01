@@ -1,25 +1,21 @@
-/**
- * Small live/offline indicator so staff and farmers can tell whether
- * the real-time connection is actually working, rather than silently
- * looking at stale data.
- */
-const STATUS_CONFIG = {
-  connected: { label: 'Live', color: 'success', pulse: true },
-  connecting: { label: 'Connecting...', color: 'warning', pulse: false },
-  disconnected: { label: 'Reconnecting...', color: 'warning', pulse: false },
-  error: { label: 'Offline', color: 'danger', pulse: false },
-  idle: { label: 'Idle', color: 'secondary', pulse: false },
+import { Wifi, WifiOff, RefreshCw } from 'lucide-react';
+
+const CONFIG = {
+  connected: { label: 'Live', classes: 'bg-emerald-100 text-emerald-900 border-emerald-200', dot: 'bg-emerald-600', Icon: Wifi },
+  connecting: { label: 'Connecting', classes: 'bg-amber-100 text-amber-900 border-amber-200', dot: 'bg-amber-500 animate-pulse', Icon: RefreshCw },
+  disconnected: { label: 'Reconnecting', classes: 'bg-amber-100 text-amber-900 border-amber-200', dot: 'bg-amber-500 animate-pulse', Icon: RefreshCw },
+  error: { label: 'Polling / Offline', classes: 'bg-red-100 text-red-900 border-red-200', dot: 'bg-red-600', Icon: WifiOff },
+  idle: { label: 'Standby', classes: 'bg-cream text-muted border-border', dot: 'bg-muted', Icon: WifiOff },
 };
 
-const ConnectionStatus = ({ status }) => {
-  const config = STATUS_CONFIG[status] ?? STATUS_CONFIG.idle;
-
+const ConnectionStatus = ({ status = 'idle' }) => {
+  const cfg = CONFIG[status] || CONFIG.idle;
+  const Icon = cfg.Icon;
   return (
-    <span className={`connection-badge text-${config.color}`}>
-      <span
-        className={`connection-dot bg-${config.color} ${config.pulse ? 'is-pulsing' : ''}`}
-      />
-      {config.label}
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold ${cfg.classes}`}>
+      <span className={`h-2 w-2 rounded-full ${cfg.dot}`} />
+      <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+      {cfg.label}
     </span>
   );
 };

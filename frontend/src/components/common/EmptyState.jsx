@@ -1,35 +1,17 @@
-import { Link } from 'react-router-dom';
+import { Inbox } from 'lucide-react';
 
-/**
- * Shown when a list or section has no data yet.
- * Always gives the user a next action rather than a dead end.
- */
-const EmptyState = ({
-  icon = '📭',
-  title = 'Nothing here yet',
-  message = '',
-  actionLabel,
-  actionTo,
-  onAction,
-}) => (
-  <div className="text-center py-5">
-    <div className="display-4 mb-3" aria-hidden="true">
-      {icon}
+const EmptyState = ({ icon: IconComponent, title = 'Nothing here yet', message, action }) => {
+  const Icon = typeof IconComponent === 'function' ? IconComponent : Inbox;
+  return (
+    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border bg-surface/70 px-6 py-12 text-center">
+      <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-cream text-forest">
+        <Icon className="h-6 w-6" aria-hidden="true" />
+      </div>
+      <h3 className="text-lg font-bold text-ink">{title}</h3>
+      {message && <p className="mt-1 max-w-md text-sm text-muted">{message}</p>}
+      {action && <div className="mt-4">{action}</div>}
     </div>
-    <h5 className="fw-semibold">{title}</h5>
-    {message && <p className="text-muted mb-4">{message}</p>}
-
-    {actionLabel && actionTo && (
-      <Link to={actionTo} className="btn btn-agri">
-        {actionLabel}
-      </Link>
-    )}
-    {actionLabel && onAction && !actionTo && (
-      <button type="button" className="btn btn-agri" onClick={onAction}>
-        {actionLabel}
-      </button>
-    )}
-  </div>
-);
+  );
+};
 
 export default EmptyState;

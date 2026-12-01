@@ -1,24 +1,17 @@
 import { useEffect, useState } from 'react';
+import { WifiOff } from 'lucide-react';
 
-/**
- * Shows a persistent banner when the browser reports it has lost network
- * connectivity, and hides it automatically when connectivity returns.
- * Complements ConnectionStatus (Step 9), which tracks the WebSocket
- * specifically — this tracks the browser's actual network state.
- */
 const OfflineBanner = () => {
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
 
   useEffect(() => {
-    const handleOnline = () => setIsOffline(false);
-    const handleOffline = () => setIsOffline(true);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-
+    const goOffline = () => setIsOffline(true);
+    const goOnline = () => setIsOffline(false);
+    window.addEventListener('offline', goOffline);
+    window.addEventListener('online', goOnline);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('offline', goOffline);
+      window.removeEventListener('online', goOnline);
     };
   }, []);
 
@@ -26,10 +19,11 @@ const OfflineBanner = () => {
 
   return (
     <div
-      className="bg-danger text-white text-center py-2 small fw-medium"
-      style={{ position: 'sticky', top: 0, zIndex: 2000 }}
+      role="status"
+      className="no-print flex items-center justify-center gap-2 bg-amber-500 px-4 py-2 text-sm font-semibold text-ink"
     >
-      ⚠️ You are currently offline. Some features may not work until your connection is restored.
+      <WifiOff className="h-4 w-4" />
+      You are currently offline. Live queue updates will resume when reconnected.
     </div>
   );
 };

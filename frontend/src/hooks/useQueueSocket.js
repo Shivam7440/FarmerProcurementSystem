@@ -1,126 +1,114 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { tokenStorage } from '../utils/tokenStorage';
 
 const RECONNECT_BASE_DELAY_MS = 1000;
 const RECONNECT_MAX_DELAY_MS = 15000;
 
-/**
- * Subscribes to live queue updates for one slot over a WebSocket.
- *
- * Handles:
- *   - building the authenticated ws:// URL
- *   - connect / disconnect lifecycle tied to the slotId changing
- *   - exponential-backoff reconnection if the connection drops
- *   - falling back gracefully (connectionStatus stays 'error') if the
- *     socket cannot connect at all, so callers can show a message
- *     instead of a silently frozen screen
- *
- * Usage:
- *   const { queueData, connectionStatus } = useQueueSocket(slotId);
- */
-export const useQueueSocket = (slotId) => {
+export const useQueueSocket = (slotId, { onReconnect, onCalled } = {}) => {
   const [queueData, setQueueData] = useState(null);
-  const [connectionStatus, setConnectionStatus] = useState('idle');
-  // idle | connecting | connected | disconnected | error
+  const [connectionStatus, setConnectionStatus] = useState(slotId ? 'connecting' : 'idle');
 
   const socketRef = useRef(null);
   const reconnectAttemptRef = useRef(0);
   const reconnectTimerRef = useRef(null);
   const isUnmountedRef = useRef(false);
+  const hasConnectedOnceRef = useRef(false);
+  const onReconnectRef = useRef(onReconnect);
+  const onCalledRef = useRef(onCalled);
 
-  const clearReconnectTimer = () => {
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
-    }
-  };
+  useEffect(() => {
+    onReconnectRef.current = onReconnect;
+    onCalledRef.current = onCalled;
+  }, [onReconnect, onCalled]);
 
-  const connect = useCallback(() => {
-    if (!slotId) return;
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    hasConnectedOnceRef.current = false;
 
-    const token = tokenStorage.getAccessToken();
-    if (!token) {
-      setConnectionStatus('error');
-      return;
-    }
-
-    setConnectionStatus('connecting');
-
-    const wsBase = import.meta.env.VITE_WS_URL; // e.g. ws://127.0.0.1:8000/ws
-    const socket = new WebSocket(`${wsBase}/queue/${slotId}/?token=${token}`);
-    socketRef.current = socket;
-
-    socket.onopen = () => {
-      reconnectAttemptRef.current = 0;
-      setConnectionStatus('connected');
-    };
-
-    socket.onmessage = (event) => {
-      try {
-        const message = JSON.parse(event.data);
-        if (message.type === 'queue.snapshot' || message.type === 'queue.update') {
-          setQueueData(message.data);
-        }
-      } catch {
-        // Ignore malformed frames rather than crashing the UI.
+    const clearReconnectTimer = () => {
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
     };
 
-    socket.onclose = (event) => {
-      if (isUnmountedRef.current) return;
+    if (!slotId) {
+      return undefined;
+    }
 
-      setConnectionStatus('disconnected');
-
-      // 4401 = our custom "unauthenticated" close code — don't retry
-      // endlessly with a token that will never become valid; the access
-      // token likely expired. A fresh mount (e.g. after token refresh)
-      // will reconnect naturally when the component re-renders.
-      if (event.code === 4401) {
+    const connectSocket = () => {
+      const token = tokenStorage.getAccessToken();
+      if (!token) {
         setConnectionStatus('error');
         return;
       }
 
-      // Exponential backoff: 1s, 2s, 4s, 8s, capped at 15s.
-      const attempt = reconnectAttemptRef.current + 1;
-      reconnectAttemptRef.current = attempt;
-      const delay = Math.min(
-        RECONNECT_BASE_DELAY_MS * 2 ** (attempt - 1),
-        RECONNECT_MAX_DELAY_MS,
-      );
+      setConnectionStatus('connecting');
+      const wsBase = import.meta.env.VITE_WS_URL;
+      const socket = new WebSocket(`${wsBase}/queue/${slotId}/?token=${token}`);
+      socketRef.current = socket;
 
-      clearReconnectTimer();
-      reconnectTimerRef.current = setTimeout(connect, delay);
+      socket.onopen = () => {
+        const wasReconnect = hasConnectedOnceRef.current;
+        hasConnectedOnceRef.current = true;
+        reconnectAttemptRef.current = 0;
+        setConnectionStatus('connected');
+        if (wasReconnect && onReconnectRef.current) {
+          onReconnectRef.current();
+        }
+      };
+
+      socket.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data);
+          if (
+            message.type === 'queue_updated' ||
+            message.type === 'queue.snapshot' ||
+            message.type === 'queue.update'
+          ) {
+            setQueueData(message.data);
+          } else if (message.type === 'booking_called' && onCalledRef.current) {
+            onCalledRef.current(message.data);
+          }
+        } catch {
+          // Ignore malformed frames
+        }
+      };
+
+      socket.onclose = (event) => {
+        if (isUnmountedRef.current) return;
+        setConnectionStatus('disconnected');
+
+        if (event.code === 4401 || event.code === 4403) {
+          setConnectionStatus('error');
+          return;
+        }
+
+        const attempt = reconnectAttemptRef.current + 1;
+        reconnectAttemptRef.current = attempt;
+        const delay = Math.min(RECONNECT_BASE_DELAY_MS * 2 ** (attempt - 1), RECONNECT_MAX_DELAY_MS);
+        clearReconnectTimer();
+        reconnectTimerRef.current = setTimeout(connectSocket, delay);
+      };
+
+      socket.onerror = () => {};
     };
 
-    socket.onerror = () => {
-      // onclose fires right after onerror for WebSockets, so the retry
-      // logic above will still run — this handler just avoids an
-      // unhandled-error console warning.
-    };
-  }, [slotId]);
-
-  useEffect(() => {
-    isUnmountedRef.current = false;
-    setQueueData(null);
-
-    if (slotId) {
-      connect();
-    } else {
-      setConnectionStatus('idle');
-    }
+    connectSocket();
 
     return () => {
       isUnmountedRef.current = true;
       clearReconnectTimer();
       if (socketRef.current) {
-        // Prevent the onclose handler from scheduling a reconnect after
-        // a deliberate unmount/slot change.
         socketRef.current.onclose = null;
         socketRef.current.close();
         socketRef.current = null;
       }
     };
-  }, [slotId, connect]);
+  }, [slotId]);
 
-  return { queueData, connectionStatus };
+  return {
+    queueData: slotId ? queueData : null,
+    connectionStatus: slotId ? connectionStatus : 'idle',
+  };
 };

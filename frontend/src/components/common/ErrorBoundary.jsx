@@ -1,58 +1,37 @@
-import { Component } from 'react';
+import React from 'react';
+import { AlertTriangle, RotateCcw } from 'lucide-react';
+import Button from './Button';
 
-/**
- * Catches JavaScript errors anywhere in the child component tree and
- * shows a recovery screen instead of a blank white page.
- *
- * This is the ONE place in the project that must be a class component —
- * React does not support error boundaries via hooks. Everything else in
- * the app remains function components.
- *
- * Placed once at the top of the app (main.jsx), so any unexpected
- * rendering error anywhere is caught here rather than crashing the
- * whole page silently.
- */
-class ErrorBoundary extends Component {
+class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
-    this.state = { hasError: false, error: null };
+    this.state = { hasError: false };
   }
 
-  static getDerivedStateFromError(error) {
-    return { hasError: true, error };
+  static getDerivedStateFromError() {
+    return { hasError: true };
   }
-
-  componentDidCatch(error, errorInfo) {
-    // In a real deployment this would report to a logging service.
-    // For the project demo, logging to console is sufficient and
-    // visible during a live walkthrough if needed.
-    console.error('Unhandled UI error:', error, errorInfo);
-  }
-
-  handleReload = () => {
-    window.location.href = '/';
-  };
 
   render() {
     if (this.state.hasError) {
       return (
-        <div className="d-flex align-items-center justify-content-center min-vh-100 p-4">
-          <div className="text-center" style={{ maxWidth: 420 }}>
-            <div className="display-1 mb-3" aria-hidden="true">⚠️</div>
-            <h2 className="fw-bold mb-2">Something went wrong</h2>
-            <p className="text-muted mb-4">
-              An unexpected error occurred. This has been logged. Try
-              reloading the page — if the problem continues, please contact
-              support.
+        <div className="flex min-h-screen items-center justify-center bg-cream p-6">
+          <div className="max-w-md rounded-2xl border border-border bg-surface p-6 text-center shadow-sm">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-red-100 text-red-700">
+              <AlertTriangle className="h-6 w-6" />
+            </div>
+            <h1 className="text-xl font-bold text-ink">Unexpected Error</h1>
+            <p className="mt-2 text-sm text-muted">
+              Something went wrong while rendering this screen. Reload the page to continue.
             </p>
-            <button type="button" className="btn btn-agri" onClick={this.handleReload}>
+            <Button className="mt-5" onClick={() => window.location.reload()}>
+              <RotateCcw className="h-4 w-4" />
               Reload Application
-            </button>
+            </Button>
           </div>
         </div>
       );
     }
-
     return this.props.children;
   }
 }

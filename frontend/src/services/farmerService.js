@@ -1,20 +1,17 @@
 import api from './api';
 
-/**
- * Farmer profile and dashboard API calls.
- */
 export const farmerService = {
-  getProfile: async () => {
+  async getProfile() {
     const { data } = await api.get('/farmers/profile/');
     return data.data;
   },
 
-  updateProfile: async (payload) => {
+  async updateProfile(payload) {
     const { data } = await api.put('/farmers/profile/', payload);
     return data.data;
   },
 
-  getDashboard: async () => {
+  async getDashboard() {
     const { data } = await api.get('/farmers/dashboard/');
     return data.data;
   },

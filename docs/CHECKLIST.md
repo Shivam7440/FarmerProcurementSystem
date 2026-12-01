@@ -38,13 +38,13 @@
 - [x] Commit Phase 3
 
 ## Phase 4: Frontend Design System & Layouts
-- [ ] Install Tailwind CSS, Lucide React, React Hook Form, Recharts, Vitest + React Testing Library
-- [ ] Configure theme tokens (`#164B37`, `#103B2C`, `#C8F451`, `#D9F76B`, `#F5F6EB`, `#FFFFFF`, `#202923`, `#7A867D`, `#E5EBDD`) and `frontend/.env.example`
-- [ ] Build design system components (`Button`, `Input`, `Select`, `Modal`, `Card`, `Table`, `Badge`, `Tabs`, `Toast`, `Skeleton`, `EmptyState`, `ErrorState`, `Pagination`, `ConfirmDialog`)
-- [ ] Build responsive Farmer, Staff, and Admin layouts (desktop sidebar, mobile drawer, top bar with notification bell & profile menu)
-- [ ] Build reconnecting WebSocket hooks (`useQueueSocket`, `useNotificationSocket`) with backoff, REST fallback, and connection indicator
-- [ ] Verify build & 360px/768px/1280px responsiveness
-- [ ] Commit Phase 4
+- [x] Install Tailwind CSS, Lucide React, React Hook Form, Recharts, Vitest + React Testing Library
+- [x] Configure theme tokens (`#164B37`, `#103B2C`, `#C8F451`, `#D9F76B`, `#F5F6EB`, `#FFFFFF`, `#202923`, `#7A867D`, `#E5EBDD`) and `frontend/.env.example`
+- [x] Build design system components (`Button`, `Input`, `Select`, `Modal`, `Card`, `Table`, `Badge`, `Tabs`, `Toast`, `Skeleton`, `EmptyState`, `ErrorState`, `Pagination`, `ConfirmDialog`)
+- [x] Build responsive Farmer, Staff, and Admin layouts (desktop sidebar, mobile drawer, top bar with notification bell & profile menu)
+- [x] Build reconnecting WebSocket hooks (`useQueueSocket`, `useNotificationSocket`) with backoff, REST fallback, and connection indicator
+- [x] Verify build & 360px/768px/1280px responsiveness
+- [x] Commit Phase 4
 
 ## Phase 5: Frontend Feature Integration (P0)
 - [ ] Auth pages (Login, Register with React Hook Form) & ProtectedRoute

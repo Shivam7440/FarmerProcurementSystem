@@ -1,27 +1,31 @@
 import api from './api';
 
-/**
- * Farmer booking API calls.
- */
 export const bookingService = {
-  create: async (slotId) => {
-    const { data } = await api.post('/bookings/', { slot_id: slotId });
+  async listMine({ status, q, ordering, page = 1, pageSize = 20 } = {}) {
+    const params = { page, page_size: pageSize };
+    if (status) params.status = status;
+    if (q) params.q = q;
+    if (ordering) params.ordering = ordering;
+    const { data } = await api.get('/bookings/', { params });
     return data.data;
   },
 
-  list: async (statusList) => {
-    const { data } = await api.get('/bookings/', {
-      params: statusList ? { status: statusList.join(',') } : {},
-    });
-    return data.data.bookings;
-  },
-
-  get: async (id) => {
+  async get(id) {
     const { data } = await api.get(`/bookings/${id}/`);
     return data.data;
   },
 
-  cancel: async (id, reason) => {
+  async create(slotId) {
+    const { data } = await api.post('/bookings/', { slot_id: slotId });
+    return data.data;
+  },
+
+  async checkIn(id) {
+    const { data } = await api.post(`/bookings/${id}/check-in/`, {});
+    return data.data;
+  },
+
+  async cancel(id, reason = '') {
     const { data } = await api.put(`/bookings/${id}/cancel/`, { reason });
     return data.data;
   },

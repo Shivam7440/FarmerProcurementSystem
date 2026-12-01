@@ -1,46 +1,51 @@
 import { useState } from 'react';
-import { Outlet } from 'react-router-dom';
-import Navbar from './Navbar';
-import Sidebar from './Sidebar';
+import { Outlet, useLocation } from 'react-router-dom';
 
-/**
- * Shell for every authenticated page: sidebar + navbar + content area.
- *
- * Used as a layout route so nested pages render through <Outlet />:
- *   <Route element={<DashboardLayout />}>
- *     <Route path="/dashboard" element={<FarmerDashboard />} />
- *   </Route>
- *
- * The sidebar is permanently visible on large screens and becomes a
- * slide-in drawer below the lg breakpoint.
- */
-const DashboardLayout = () => {
-  const [isSidebarOpen, setIsSidebarOpen] = useState(false);
+import Navbar from './Navbar';
+import Sidebar, { ROLE_NAV_ITEMS } from './Sidebar';
+
+const ROUTE_TITLES = {
+  '/dashboard': 'Farmer Dashboard',
+  '/book-slot': 'Book Procurement Slot',
+  '/my-bookings': 'My Bookings',
+  '/queue': 'Live Queue Tracker',
+  '/procurement': 'Procurement History',
+  '/payment': 'My Payments',
+  '/notifications': 'Notifications',
+  '/profile': 'My Profile',
+  '/staff/dashboard': 'Staff Operations',
+  '/staff/queue': 'Queue Control',
+  '/staff/farmers': 'Farmer Directory',
+  '/staff/centres': 'Procurement Centres',
+  '/staff/slots': 'Slot Management',
+  '/staff/procurement': 'Procurement Records',
+  '/staff/payments': 'Payment Management',
+  '/staff/profile': 'Account Security',
+  '/admin/dashboard': 'Admin Control Center',
+  '/admin/users': 'User Management',
+  '/admin/staff': 'Staff Accounts',
+  '/admin/centres': 'Centre Monitoring',
+  '/admin/crop-prices': 'Crop Price Management',
+  '/admin/reports': 'System Analytics',
+  '/admin/audit-logs': 'Audit Logs',
+  '/admin/profile': 'Account Security',
+};
+
+const DashboardLayout = ({ navRole }) => {
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const { pathname } = useLocation();
+  const pageTitle = ROUTE_TITLES[pathname] || (pathname.startsWith('/receipts/') ? 'Procurement Receipt' : 'MandiFlow');
 
   return (
-    <div className="app-shell">
-      <a
-        href="#main-content"
-        className="visually-hidden-focusable skip-link"
-      >
-        Skip to main content
-      </a>
-
+    <div className="min-h-screen overflow-x-hidden bg-cream text-ink">
       <Sidebar
-        isOpen={isSidebarOpen}
-        onClose={() => setIsSidebarOpen(false)}
+        isOpen={sidebarOpen}
+        onClose={() => setSidebarOpen(false)}
+        navItems={navRole ? ROLE_NAV_ITEMS[navRole] : undefined}
       />
-
-      <div className="app-main">
-        <Navbar
-          onToggleSidebar={() => setIsSidebarOpen((open) => !open)}
-        />
-
-        <main
-          id="main-content"
-          className="app-content"
-          tabIndex={-1}
-        >
+      <div className="flex min-h-screen flex-col lg:pl-68">
+        <Navbar onMenuClick={() => setSidebarOpen((open) => !open)} pageTitle={pageTitle} />
+        <main className="mx-auto w-full max-w-7xl flex-1 p-4 sm:p-6">
           <Outlet />
         </main>
       </div>

@@ -1,560 +1,355 @@
 import { useCallback, useEffect, useState } from 'react';
+import { CheckCircle2, Megaphone, Play, Radio, UserX, Wheat } from 'lucide-react';
 
-import ConnectionStatus from '../../components/queue/ConnectionStatus';
+import Button from '../../components/common/Button';
+import Card, { CardBody, CardHeader, CardTitle } from '../../components/common/Card';
 import EmptyState from '../../components/common/EmptyState';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
 import Loader from '../../components/common/Loader';
 import Modal from '../../components/common/Modal';
 import PageHeader from '../../components/common/PageHeader';
+import Select from '../../components/common/Select';
+import StatusBadge from '../../components/common/StatusBadge';
 import ProcurementForm from '../../components/procurement/ProcurementForm';
-
-import { usePageTitle } from '../../hooks/usePageTitle';
+import ConnectionStatus from '../../components/queue/ConnectionStatus';
 import TokenPill from '../../components/queue/TokenPill';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../hooks/useAuth';
+import { usePageTitle } from '../../hooks/usePageTitle';
 import { useQueueSocket } from '../../hooks/useQueueSocket';
-
 import { getErrorMessage } from '../../services/api';
 import { centreService } from '../../services/centreService';
 import { procurementService } from '../../services/procurementService';
 import { queueService } from '../../services/queueService';
 import { slotService } from '../../services/slotService';
-
+import { ROLES } from '../../utils/constants';
 import { formatTime } from '../../utils/formatters';
 
 const todayISO = () => new Date().toISOString().slice(0, 10);
 
-/**
- * Staff/Admin queue control dashboard.
- *
- * Features:
- * - Select centre/date/slot
- * - View live queue
- * - Call next farmer
- * - Record procurement directly from currently-serving farmer
- * - Real-time queue updates through WebSocket
- */
 const QueueControl = () => {
   usePageTitle('Queue Control');
-
   const toast = useToast();
+  const { user, role } = useAuth();
 
   const [centres, setCentres] = useState([]);
   const [centreId, setCentreId] = useState('');
   const [date, setDate] = useState(todayISO());
-
   const [slots, setSlots] = useState([]);
   const [slotId, setSlotId] = useState('');
+
+  const [restQueue, setRestQueue] = useState(null);
   const [isLoadingSlots, setIsLoadingSlots] = useState(false);
+  const [error, setError] = useState('');
+  const [actionBusy, setActionBusy] = useState(false);
 
-  const [isCallingNext, setIsCallingNext] = useState(false);
-
-  // Procurement modal state
-  const [procurementBooking, setProcurementBooking] = useState(null);
-  const [isProcurementModalOpen, setIsProcurementModalOpen] = useState(false);
-
-  // Track which bookings already have procurement records.
-  const [procurementByBooking, setProcurementByBooking] = useState({});
-
-  const {
-    queueData,
-    connectionStatus,
-  } = useQueueSocket(slotId);
-
-  // -------------------------------------------------------------------------
-  // LOAD CENTRES
-  // -------------------------------------------------------------------------
+  const [procurementTarget, setProcurementTarget] = useState(null);
+  const [isSavingProc, setIsSavingProc] = useState(false);
 
   useEffect(() => {
-    centreService
-      .listActive()
-      .then(setCentres)
-      .catch((error) => {
-        toast.error(getErrorMessage(error));
-      });
-  }, [toast]);
-
-  // -------------------------------------------------------------------------
-  // LOAD SLOTS
-  // -------------------------------------------------------------------------
-
-  useEffect(() => {
-    if (!centreId || !date) {
-      setSlots([]);
-      setSlotId('');
-      return;
+    if (role === ROLES.STAFF && user?.assigned_centres?.length) {
+      setCentres(user.assigned_centres);
+      setCentreId(String(user.assigned_centres[0].id));
+    } else {
+      centreService
+        .listActive()
+        .then((list) => {
+          setCentres(list);
+          if (list.length) setCentreId(String(list[0].id));
+        })
+        .catch((err) => toast.error(getErrorMessage(err)));
     }
+  }, [role, user, toast]);
 
-    setIsLoadingSlots(true);
-
-    slotService
-      .list({
-        centreId,
-        dateFrom: date,
-        dateTo: date,
-        status: 'ACTIVE',
-        pageSize: 50,
+  useEffect(() => {
+    if (!centreId || !date) return;
+    let cancelled = false;
+    Promise.resolve()
+      .then(() => {
+        if (!cancelled) setIsLoadingSlots(true);
+        return slotService.list({ centreId, dateFrom: date, dateTo: date, status: 'ACTIVE', pageSize: 50 });
       })
-      .then((result) => {
-        setSlots(result.slots);
-
-        setSlotId((current) =>
-          result.slots.some((slot) => slot.id === current)
-            ? current
-            : '',
-        );
+      .then((res) => {
+        if (cancelled) return;
+        setSlots(res.results || []);
+        setSlotId((prev) => (res.results?.some((s) => String(s.id) === String(prev)) ? prev : res.results?.[0] ? String(res.results[0].id) : ''));
       })
-      .catch((fetchError) => {
-        toast.error(getErrorMessage(fetchError));
+      .catch((err) => {
+        if (!cancelled) setError(getErrorMessage(err));
       })
       .finally(() => {
-        setIsLoadingSlots(false);
+        if (!cancelled) setIsLoadingSlots(false);
       });
-  }, [centreId, date, toast]);
-
-  // -------------------------------------------------------------------------
-  // CHECK EXISTING PROCUREMENT RECORDS
-  // -------------------------------------------------------------------------
-
-  useEffect(() => {
-    const currentlyServing =
-      queueData?.currently_serving || [];
-
-    if (currentlyServing.length === 0) {
-      return;
-    }
-
-    let cancelled = false;
-
-    const checkProcurementRecords = async () => {
-      const results = await Promise.all(
-        currentlyServing.map(async (booking) => {
-          try {
-            const procurement =
-              await procurementService.getByBooking(
-                booking.booking_id,
-              );
-
-            return {
-              bookingId: booking.booking_id,
-              exists: Boolean(procurement),
-            };
-          } catch {
-            return {
-              bookingId: booking.booking_id,
-              exists: false,
-            };
-          }
-        }),
-      );
-
-      if (cancelled) {
-        return;
-      }
-
-      setProcurementByBooking((previous) => {
-        const next = { ...previous };
-
-        results.forEach(({ bookingId, exists }) => {
-          next[bookingId] = exists;
-        });
-
-        return next;
-      });
-    };
-
-    checkProcurementRecords();
-
     return () => {
       cancelled = true;
     };
-  }, [queueData]);
+  }, [centreId, date]);
 
-  // -------------------------------------------------------------------------
-  // CALL NEXT FARMER
-  // -------------------------------------------------------------------------
-
-  const handleCallNext = useCallback(async () => {
+  const fetchQueue = useCallback(async () => {
     if (!slotId) {
+      setRestQueue(null);
       return;
     }
-
-    setIsCallingNext(true);
-
     try {
-      const result = await queueService.callNext(slotId);
-
-      toast.success(
-        `Token #${result.token_number} (${result.farmer_name}) called.`,
-      );
-
-      // No manual queue refetch is required.
-      // Django Channels + Redis broadcasts the updated queue.
-    } catch (callError) {
-      toast.error(getErrorMessage(callError));
-    } finally {
-      setIsCallingNext(false);
+      const data = await queueService.getStatus(slotId);
+      setRestQueue(data);
+    } catch (err) {
+      setError(getErrorMessage(err));
     }
-  }, [slotId, toast]);
+  }, [slotId]);
 
-  // -------------------------------------------------------------------------
-  // OPEN PROCUREMENT FORM
-  // -------------------------------------------------------------------------
+  useEffect(() => {
+    fetchQueue();
+  }, [fetchQueue]);
 
-  const handleRecordProcurement = useCallback(
-    async (booking) => {
-      try {
-        // Check again before opening the form.
-        const existing =
-          await procurementService.getByBooking(
-            booking.booking_id,
-          );
+  const { queueData: wsQueue, connectionStatus } = useQueueSocket(slotId || null, {
+    onReconnect: fetchQueue,
+  });
 
-        if (existing) {
-          setProcurementByBooking((previous) => ({
-            ...previous,
-            [booking.booking_id]: true,
-          }));
+  const queue = wsQueue || restQueue;
 
-          toast.info(
-            `Procurement for token #${booking.token_number} has already been recorded.`,
-          );
+  const handleCallNext = async () => {
+    if (!slotId) return;
+    setActionBusy(true);
+    try {
+      const res = await queueService.callNext(Number(slotId));
+      toast.success(`Called token ${res.token_number} (${res.farmer_name}).`);
+      fetchQueue();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
-          return;
-        }
+  const handleOpenCheckIn = async () => {
+    if (!slotId) return;
+    setActionBusy(true);
+    try {
+      const res = await queueService.openCheckIn(Number(slotId));
+      toast.success(`Checked in ${res.checked_in_count} confirmed booking(s).`);
+      fetchQueue();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
-        setProcurementBooking(booking);
-        setIsProcurementModalOpen(true);
-      } catch (error) {
-        toast.error(getErrorMessage(error));
-      }
-    },
-    [toast],
-  );
+  const handleMarkServing = async (bookingId) => {
+    setActionBusy(true);
+    try {
+      await queueService.markServing(bookingId);
+      toast.success('Farmer marked as serving.');
+      fetchQueue();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
-  // -------------------------------------------------------------------------
-  // SUBMIT PROCUREMENT
-  // -------------------------------------------------------------------------
+  const handleMarkNoShow = async (bookingId) => {
+    setActionBusy(true);
+    try {
+      await queueService.markNoShow(bookingId);
+      toast.success('Booking marked as no-show.');
+      fetchQueue();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setActionBusy(false);
+    }
+  };
 
-  const handleProcurementSubmit = useCallback(
-    async (payload) => {
-      try {
-        const procurement =
-          await procurementService.create(payload);
-
-        setProcurementByBooking((previous) => ({
-          ...previous,
-          [payload.booking_id]: true,
-        }));
-
-        setIsProcurementModalOpen(false);
-        setProcurementBooking(null);
-
-        toast.success(
-          `Procurement recorded successfully. Total amount: ₹${Number(
-            procurement.total_amount,
-          ).toLocaleString('en-IN')}.`,
-        );
-      } catch (error) {
-        throw new Error(getErrorMessage(error));
-      }
-    },
-    [toast],
-  );
-
-  // -------------------------------------------------------------------------
-  // CLOSE PROCUREMENT MODAL
-  // -------------------------------------------------------------------------
-
-  const handleCloseProcurement = useCallback(() => {
-    setIsProcurementModalOpen(false);
-    setProcurementBooking(null);
-  }, []);
-
-  const selectedSlot = slots.find(
-    (slot) => slot.id === slotId,
-  );
+  const handleRecordProcurement = async (payload) => {
+    setIsSavingProc(true);
+    try {
+      const created = await procurementService.create(payload);
+      toast.success(`Procurement saved (${created.receipt_number}). Booking completed.`);
+      setProcurementTarget(null);
+      fetchQueue();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setIsSavingProc(false);
+    }
+  };
 
   return (
-    <div>
-      <PageHeader
-        title="Queue Control"
-        subtitle="Manage the live procurement queue"
-      >
-        {slotId && (
-          <ConnectionStatus
-            status={connectionStatus}
-          />
-        )}
+    <div className="space-y-6">
+      <PageHeader title="Live Queue Control" subtitle="Call next farmer, start counter service, mark no-shows, and record procurement">
+        {slotId && <ConnectionStatus status={connectionStatus} />}
       </PageHeader>
 
-      {/* ------------------------------------------------------------------ */}
-      {/* CENTRE / DATE / SLOT SELECTORS                                    */}
-      {/* ------------------------------------------------------------------ */}
+      <Card>
+        <CardBody className="grid grid-cols-1 gap-4 md:grid-cols-3">
+          <Select
+            label="Centre"
+            value={centreId}
+            onChange={(e) => setCentreId(e.target.value)}
+            options={centres.map((c) => ({ value: String(c.id), label: `${c.name} (${c.code})` }))}
+          />
+          <Input type="date" label="Date" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Select
+            label="Time Slot"
+            value={slotId}
+            onChange={(e) => setSlotId(e.target.value)}
+            placeholder={isLoadingSlots ? 'Loading slots...' : slots.length ? 'Choose a slot...' : 'No active slots'}
+            options={slots.map((s) => ({
+              value: String(s.id),
+              label: `${formatTime(s.start_time)} – ${formatTime(s.end_time)} (${s.booked_count}/${s.max_farmers})`,
+            }))}
+          />
+        </CardBody>
+      </Card>
 
-      <div className="card border-0 shadow-sm mb-4">
-        <div className="card-body">
-          <div className="row g-3">
-
-            {/* Centre */}
-            <div className="col-12 col-md-4">
-              <label className="form-label fw-medium">
-                Centre
-              </label>
-
-              <select
-                className="form-select"
-                value={centreId}
-                onChange={(event) =>
-                  setCentreId(event.target.value)
-                }
-              >
-                <option value="">
-                  Select a centre...
-                </option>
-
-                {centres.map((centre) => (
-                  <option
-                    key={centre.id}
-                    value={centre.id}
-                  >
-                    {centre.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {/* Date */}
-            <div className="col-12 col-md-3">
-              <label className="form-label fw-medium">
-                Date
-              </label>
-
-              <input
-                type="date"
-                className="form-control"
-                value={date}
-                onChange={(event) =>
-                  setDate(event.target.value)
-                }
-              />
-            </div>
-
-            {/* Slot */}
-            <div className="col-12 col-md-5">
-              <label className="form-label fw-medium">
-                Slot
-              </label>
-
-              <select
-                className="form-select"
-                value={slotId}
-                onChange={(event) =>
-                  setSlotId(event.target.value)
-                }
-                disabled={
-                  !centreId || isLoadingSlots
-                }
-              >
-                <option value="">
-                  {isLoadingSlots
-                    ? 'Loading slots...'
-                    : !centreId
-                    ? 'Select a centre first'
-                    : slots.length === 0
-                    ? 'No active slots on this date'
-                    : 'Select a slot...'}
-                </option>
-
-                {slots.map((slot) => (
-                  <option
-                    key={slot.id}
-                    value={slot.id}
-                  >
-                    {formatTime(slot.start_time)} -{' '}
-                    {formatTime(slot.end_time)} (
-                    {slot.booked_count}/
-                    {slot.max_farmers} booked)
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ------------------------------------------------------------------ */}
-      {/* WEBSOCKET ERROR                                                    */}
-      {/* ------------------------------------------------------------------ */}
-
-      {connectionStatus === 'error' &&
-        slotId && (
-          <div className="alert alert-danger">
-            Unable to establish a live connection.
-            Your session may have expired — try
-            refreshing the page and logging in again.
-          </div>
-        )}
-
-      {/* ------------------------------------------------------------------ */}
-      {/* NO SLOT SELECTED                                                   */}
-      {/* ------------------------------------------------------------------ */}
+      {error && <ErrorState message={error} onRetry={fetchQueue} />}
 
       {!slotId ? (
-        <EmptyState
-          icon="⏱️"
-          title="Select a slot to manage its queue"
-          message="Choose a centre, date, and time slot above to see who's waiting and call the next farmer."
-        />
-      ) : !queueData ? (
-        <Loader
-          message="Connecting to live queue..."
-          fullPage={false}
-        />
+        <EmptyState icon={Radio} title="Select a slot" message="Choose a centre, date, and active slot to control its queue." />
+      ) : !queue ? (
+        <Loader message="Loading slot queue..." fullPage={false} />
       ) : (
-        <div className="row g-4">
-
-          {/* -------------------------------------------------------------- */}
-          {/* CURRENT TOKEN                                                  */}
-          {/* -------------------------------------------------------------- */}
-
-          <div className="col-12 col-lg-5">
-            <div className="current-token-panel h-100 d-flex flex-column justify-content-center">
-
-              <div className="text-uppercase small opacity-75 fw-semibold mb-1">
-                Current Token
-              </div>
-
-              <div className="current-token-value mb-2">
-                {queueData.current_token
-                  ? `#${queueData.current_token}`
-                  : '—'}
-              </div>
-
-              <div className="opacity-75 small mb-4">
-                {selectedSlot &&
-                  `${formatTime(
-                    selectedSlot.start_time,
-                  )} - ${formatTime(
-                    selectedSlot.end_time,
-                  )}`}
-              </div>
-
-              <button
-                type="button"
-                className="btn btn-light btn-lg fw-bold"
-                onClick={handleCallNext}
-                disabled={
-                  isCallingNext ||
-                  queueData.waiting_count === 0
-                }
-              >
-                {isCallingNext ? (
-                  <>
-                    <span className="spinner-border spinner-border-sm me-2" />
-                    Calling...
-                  </>
-                ) : (
-                  '📢 CALL NEXT FARMER'
-                )}
-              </button>
-
-              {queueData.waiting_count === 0 && (
-                <div className="small opacity-75 mt-2">
-                  No farmers waiting
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* -------------------------------------------------------------- */}
-          {/* CURRENTLY SERVING + WAITING                                    */}
-          {/* -------------------------------------------------------------- */}
-
-          <div className="col-12 col-lg-7">
-            <div className="card border-0 shadow-sm h-100">
-              <div className="card-body">
-
-                {queueData.currently_serving.length >
-                  0 && (
-                  <>
-                    <h6 className="fw-bold text-muted text-uppercase small mb-2">
-                      Currently Serving
-                    </h6>
-
-                    {queueData.currently_serving.map(
-                      (booking) => (
-                        <TokenPill
-                          key={booking.booking_id}
-                          booking={booking}
-                          variant="serving"
-                          onRecordProcurement={
-                            handleRecordProcurement
-                          }
-                          hasProcurement={
-                            Boolean(
-                              procurementByBooking[
-                                booking.booking_id
-                              ],
-                            )
-                          }
-                        />
-                      ),
-                    )}
-
-                    <hr />
-                  </>
-                )}
-
-                <h6 className="fw-bold text-muted text-uppercase small mb-2">
-                  Waiting ({queueData.waiting_count})
-                </h6>
-
-                {queueData.waiting.length === 0 ? (
-                  <p className="text-muted small mb-0">
-                    No farmers currently waiting.
-                  </p>
-                ) : (
-                  <div
-                    style={{
-                      maxHeight: 340,
-                      overflowY: 'auto',
-                    }}
-                  >
-                    {queueData.waiting.map(
-                      (booking) => (
-                        <TokenPill
-                          key={booking.booking_id}
-                          booking={booking}
-                          variant="waiting"
-                        />
-                      ),
-                    )}
+        <div className="space-y-6">
+          <Card dark>
+            <CardBody className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+              <div className="flex flex-wrap items-center gap-6">
+                <div>
+                  <div className="text-xs text-white/70">Now Serving Token</div>
+                  <div className="mt-1">
+                    <TokenPill token={queue.current_token || 'None'} highlight size="lg" />
                   </div>
-                )}
+                </div>
+                <div>
+                  <div className="text-xs text-white/70">Waiting</div>
+                  <div className="text-2xl font-bold text-lime">{queue.waiting_count}</div>
+                </div>
+                <div>
+                  <div className="text-xs text-white/70">Confirmed (Not Checked In)</div>
+                  <div className="text-2xl font-bold text-white">{queue.confirmed_count}</div>
+                </div>
               </div>
-            </div>
+              <div className="flex flex-wrap gap-2.5">
+                {queue.confirmed_count > 0 && (
+                  <Button variant="secondary" onClick={handleOpenCheckIn} isLoading={actionBusy}>
+                    <CheckCircle2 className="h-4 w-4" />
+                    Check In All Confirmed
+                  </Button>
+                )}
+                <Button variant="lime" onClick={handleCallNext} isLoading={actionBusy}>
+                  <Megaphone className="h-4 w-4" />
+                  Call Next Farmer
+                </Button>
+              </div>
+            </CardBody>
+          </Card>
+
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <Card>
+              <CardHeader>
+                <CardTitle>Active Counter ({queue.currently_serving.length})</CardTitle>
+              </CardHeader>
+              <CardBody className="space-y-3">
+                {queue.currently_serving.length ? (
+                  queue.currently_serving.map((b) => (
+                    <div key={b.booking_id} className="space-y-3 rounded-2xl border border-border bg-cream/60 p-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <TokenPill token={b.token_number} highlight />
+                          <div>
+                            <div className="font-bold text-ink">{b.farmer_name}</div>
+                            <div className="text-xs text-muted">{b.farmer_phone}</div>
+                          </div>
+                        </div>
+                        <StatusBadge status={b.status} />
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {b.status === 'called' && (
+                          <>
+                            <Button size="sm" variant="primary" onClick={() => handleMarkServing(b.booking_id)} disabled={actionBusy}>
+                              <Play className="h-3.5 w-3.5" />
+                              Mark Serving
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => handleMarkNoShow(b.booking_id)} disabled={actionBusy}>
+                              <UserX className="h-3.5 w-3.5" />
+                              No-Show
+                            </Button>
+                          </>
+                        )}
+                        {b.status === 'serving' && (
+                          <Button size="sm" variant="lime" onClick={() => setProcurementTarget(b)}>
+                            <Wheat className="h-3.5 w-3.5" />
+                            Record Procurement &amp; Complete
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-sm text-muted">No farmer currently called or serving. Click &ldquo;Call Next Farmer&rdquo; to begin.</p>
+                )}
+              </CardBody>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Waiting Queue ({queue.waiting.length})</CardTitle>
+              </CardHeader>
+              <CardBody className="space-y-2.5">
+                {queue.waiting.length ? (
+                  queue.waiting.map((b) => (
+                    <div key={b.booking_id} className="flex items-center justify-between rounded-xl border border-border px-4 py-3">
+                      <div className="flex items-center gap-3">
+                        <TokenPill token={b.token_number} />
+                        <div>
+                          <div className="font-semibold text-ink">{b.farmer_name}</div>
+                          <div className="text-xs text-muted">{b.farmer_phone}</div>
+                        </div>
+                      </div>
+                      <StatusBadge status={b.status} />
+                    </div>
+                  ))
+                ) : (
+                  <p className="text-sm text-muted">No farmers waiting right now.</p>
+                )}
+              </CardBody>
+            </Card>
           </div>
+
+          {queue.history?.length > 0 && (
+            <Card>
+              <CardHeader>
+                <CardTitle>Slot Queue History ({queue.history.length})</CardTitle>
+              </CardHeader>
+              <CardBody className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+                {queue.history.map((b) => (
+                  <div key={b.booking_id} className="flex items-center justify-between rounded-xl border border-border bg-cream/40 px-3.5 py-2.5 text-sm">
+                    <div className="flex items-center gap-2.5">
+                      <TokenPill token={b.token_number} />
+                      <span className="font-medium text-ink">{b.farmer_name}</span>
+                    </div>
+                    <StatusBadge status={b.status} />
+                  </div>
+                ))}
+              </CardBody>
+            </Card>
+          )}
         </div>
       )}
 
-      {/* ------------------------------------------------------------------ */}
-      {/* PROCUREMENT MODAL                                                  */}
-      {/* ------------------------------------------------------------------ */}
-
       <Modal
-        title={
-          procurementBooking
-            ? `Record Procurement — Token #${procurementBooking.token_number}`
-            : 'Record Procurement'
-        }
-        isOpen={isProcurementModalOpen}
-        onClose={handleCloseProcurement}
-        size="modal-lg"
+        isOpen={Boolean(procurementTarget)}
+        onClose={() => setProcurementTarget(null)}
+        title="Record Crop Procurement"
       >
-        {procurementBooking && (
+        {procurementTarget && (
           <ProcurementForm
-            booking={procurementBooking}
-            onSubmit={handleProcurementSubmit}
-            onCancel={handleCloseProcurement}
+            booking={procurementTarget}
+            onSubmit={handleRecordProcurement}
+            onCancel={() => setProcurementTarget(null)}
+            isSubmitting={isSavingProc}
           />
         )}
       </Modal>

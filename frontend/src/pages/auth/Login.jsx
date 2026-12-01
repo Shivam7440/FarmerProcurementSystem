@@ -1,180 +1,135 @@
 import { useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { useForm } from 'react-hook-form';
+import { Link, useNavigate } from 'react-router-dom';
+import { ArrowRight, ShieldCheck, Sprout } from 'lucide-react';
+
+import Button from '../../components/common/Button';
+import Input from '../../components/common/Input';
+import Tabs from '../../components/common/Tabs';
+import { useToast } from '../../context/ToastContext';
 import { useAuth } from '../../hooks/useAuth';
 import { usePageTitle } from '../../hooks/usePageTitle';
 import { getErrorMessage } from '../../services/api';
 import { ROLE_HOME_ROUTE } from '../../utils/constants';
 
-/**
- * Login page shared by all three roles.
- *
- * A "Staff / Admin portal" toggle switches which backend endpoint is
- * used, so farmers cannot sign in through the staff portal.
- */
 const Login = () => {
   usePageTitle('Sign In');
-
-  const { login } = useAuth();
   const navigate = useNavigate();
-  const location = useLocation();
+  const { login } = useAuth();
+  const toast = useToast();
+  const [portal, setPortal] = useState('farmer');
+  const [serverError, setServerError] = useState('');
 
-  const [form, setForm] = useState({ identifier: '', password: '' });
-  const [staffPortal, setStaffPortal] = useState(false);
-  const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm({
+    defaultValues: { identifier: '', password: '' },
+  });
 
-  const handleChange = (event) => {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-    setError('');
-
-    if (!form.identifier.trim() || !form.password) {
-      setError('Please enter your credentials.');
-      return;
-    }
-
-    setIsSubmitting(true);
-
+  const onSubmit = async (values) => {
+    setServerError('');
     try {
-      const user = await login(form, { staffPortal });
-      // Send the user back where they were headed, or to their dashboard.
-      const redirectTo =
-        location.state?.from?.pathname ??
-        ROLE_HOME_ROUTE[user.role] ??
-        '/dashboard';
-      navigate(redirectTo, { replace: true });
-    } catch (submitError) {
-      setError(getErrorMessage(submitError));
-    } finally {
-      setIsSubmitting(false);
+      const user = await login(values, { staffPortal: portal === 'staff' });
+      toast.success(`Welcome back, ${user.full_name}`);
+      navigate(ROLE_HOME_ROUTE[user.role] || '/dashboard', { replace: true });
+    } catch (error) {
+      setServerError(getErrorMessage(error));
     }
   };
 
   return (
-    <div className="container-fluid auth-wrapper">
-      <div className="row g-0 min-vh-100">
-        {/* Brand panel — hidden on small screens to keep the form prominent */}
-        <div className="col-lg-6 auth-brand-panel d-none d-lg-flex flex-column justify-content-center p-5">
-          <h1 className="display-5 fw-bold mb-3">
-            🌾 Smart Farmer Procurement
-          </h1>
-          <p className="lead mb-4 opacity-75">
-            Book your procurement slot online, track your queue position in
-            real time, and follow your payment status — all from your phone.
-          </p>
-          <ul className="list-unstyled fs-5">
-            <li className="mb-2">✔ No more long waiting lines</li>
-            <li className="mb-2">✔ Live token and queue updates</li>
-            <li className="mb-2">✔ Transparent payment tracking</li>
-          </ul>
+    <div className="grid min-h-screen bg-cream lg:grid-cols-2">
+      <div className="hidden flex-col justify-between bg-forest-dark p-10 text-white lg:flex">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-lime text-forest-dark">
+            <Sprout className="h-6 w-6" />
+          </div>
+          <div>
+            <div className="text-xl font-bold tracking-tight">MandiFlow</div>
+            <div className="text-sm text-white/75">Smart Farmer Procurement System</div>
+          </div>
         </div>
 
-        {/* Form panel */}
-        <div className="col-lg-6 d-flex align-items-center justify-content-center p-4">
-          <div
-            className="card auth-card p-4 p-md-5 w-100"
-            style={{ maxWidth: 460 }}
-          >
-            <h2 className="h3 fw-bold text-agri mb-1">Sign in</h2>
-            <p className="text-muted mb-4">
-              {staffPortal
-                ? 'Staff and administrator access'
-                : 'Enter your email or phone number to continue'}
-            </p>
+        <div className="max-w-md space-y-5">
+          <span className="inline-flex items-center gap-2 rounded-full bg-forest px-3.5 py-1.5 text-xs font-semibold text-lime">
+            <ShieldCheck className="h-4 w-4" />
+            Real-Time Queue &amp; Digital Mandi Records
+          </span>
+          <h1 className="text-4xl font-bold leading-tight">
+            Zero-chaos grain procurement, from slot booking to final receipt.
+          </h1>
+          <p className="text-base text-white/80">
+            Book your mandi slot online, track your live token position from home, and access transparent procurement and payment records.
+          </p>
+        </div>
 
-            {error && (
-              <div className="alert alert-danger py-2" role="alert">
-                {error}
-              </div>
-            )}
+        <div className="text-sm text-white/60">Punjab Agricultural Procurement Network</div>
+      </div>
 
-            <form onSubmit={handleSubmit} noValidate>
-              <div className="mb-3">
-                <label
-                  htmlFor="identifier"
-                  className="form-label fw-medium"
-                >
-                  Email or Phone Number
-                </label>
-                <input
-                  id="identifier"
-                  name="identifier"
-                  type="text"
-                  className="form-control form-control-lg"
-                  placeholder="you@example.com or 9876543210"
-                  value={form.identifier}
-                  onChange={handleChange}
-                  autoComplete="username"
-                />
-              </div>
+      <div className="flex items-center justify-center p-5 sm:p-8">
+        <div className="w-full max-w-md rounded-3xl border border-border bg-surface p-6 shadow-sm sm:p-8">
+          <div className="mb-6 flex items-center gap-3 lg:hidden">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-forest text-lime">
+              <Sprout className="h-6 w-6" />
+            </div>
+            <div className="text-lg font-bold text-ink">MandiFlow</div>
+          </div>
 
-              <div className="mb-3">
-                <label
-                  htmlFor="password"
-                  className="form-label fw-medium"
-                >
-                  Password
-                </label>
-                <input
-                  id="password"
-                  name="password"
-                  type="password"
-                  className="form-control form-control-lg"
-                  placeholder="Enter your password"
-                  value={form.password}
-                  onChange={handleChange}
-                  autoComplete="current-password"
-                />
-              </div>
+          <h2 className="text-2xl font-bold text-ink">Sign in to your account</h2>
+          <p className="mt-1 text-sm text-muted">Use your registered email or phone number.</p>
 
-              <div className="form-check mb-4">
-                <input
-                  id="staffPortal"
-                  type="checkbox"
-                  className="form-check-input"
-                  checked={staffPortal}
-                  onChange={(event) =>
-                    setStaffPortal(event.target.checked)
-                  }
-                />
-                <label
-                  htmlFor="staffPortal"
-                  className="form-check-label text-muted"
-                >
-                  I am staff or an administrator
-                </label>
-              </div>
+          <div className="mt-5">
+            <Tabs
+              activeTab={portal}
+              onChange={(value) => {
+                setPortal(value);
+                setServerError('');
+              }}
+              tabs={[
+                { value: 'farmer', label: 'Farmer Sign In' },
+                { value: 'staff', label: 'Staff / Admin Portal' },
+              ]}
+            />
+          </div>
 
-              <button
-                type="submit"
-                className="btn btn-agri btn-lg w-100"
-                disabled={isSubmitting}
-              >
-                {isSubmitting ? (
-                  <>
-                    <span className="spinner-border spinner-border-sm me-2" />
-                    Signing in...
-                  </>
-                ) : (
-                  'Sign In'
-                )}
-              </button>
-            </form>
+          {serverError && (
+            <div role="alert" className="mt-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+              {serverError}
+            </div>
+          )}
 
-            <p className="text-center text-muted mt-4 mb-0">
+          <form onSubmit={handleSubmit(onSubmit)} className="mt-5 space-y-4" noValidate>
+            <Input
+              label="Email or Phone Number"
+              placeholder={portal === 'staff' ? 'staff.ludhiana@procurement.in' : 'gurpreet@farmer.in or 9876500101'}
+              error={errors.identifier?.message}
+              {...register('identifier', { required: 'Email or phone is required.' })}
+            />
+
+            <Input
+              type="password"
+              label="Password"
+              placeholder="Enter your password"
+              error={errors.password?.message}
+              {...register('password', { required: 'Password is required.' })}
+            />
+
+            <Button type="submit" variant="primary" size="lg" isLoading={isSubmitting} className="w-full">
+              Sign In
+              <ArrowRight className="h-4 w-4" />
+            </Button>
+          </form>
+
+          {portal === 'farmer' && (
+            <p className="mt-6 text-center text-sm text-muted">
               New farmer?{' '}
-              <Link
-                to="/register"
-                className="text-agri fw-semibold text-decoration-none"
-              >
-                Create an account
+              <Link to="/register" className="font-semibold text-forest hover:underline">
+                Create a farmer account
               </Link>
             </p>
-          </div>
+          )}
         </div>
       </div>
     </div>

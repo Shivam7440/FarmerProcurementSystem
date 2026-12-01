@@ -1,143 +1,111 @@
-import { useState } from 'react';
+import { useEffect } from 'react';
+import { useForm } from 'react-hook-form';
 
-const EMPTY_FORM = {
-  name: '',
-  location: '',
-  contact_number: '',
-  daily_capacity: '',
-};
+import Button from '../common/Button';
+import Input from '../common/Input';
 
-/**
- * Shared add/edit form for procurement centres, rendered inside a Modal.
- *
- * Props:
- *   initialValues - existing centre data when editing, or null when adding
- *   onSubmit      - async (payload) => void
- *   onCancel      - () => void
- */
-const CentreForm = ({ initialValues, onSubmit, onCancel }) => {
-  const [form, setForm] = useState(
-    initialValues
-      ? {
-          name: initialValues.name,
-          location: initialValues.location,
-          contact_number: initialValues.contact_number,
-          daily_capacity: String(initialValues.daily_capacity),
-        }
-      : EMPTY_FORM,
-  );
-  const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+const CentreForm = ({ initialData, onSubmit, onCancel, isSubmitting }) => {
+  const isEdit = Boolean(initialData);
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors },
+  } = useForm({
+    defaultValues: {
+      code: '',
+      name: '',
+      location: '',
+      district: '',
+      address: '',
+      contact_number: '',
+      opening_time: '08:00',
+      closing_time: '18:00',
+    },
+  });
 
-  const handleChange = (event) => {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
-  };
-
-  const validate = () => {
-    if (form.name.trim().length < 3) return 'Centre name must be at least 3 characters.';
-    if (form.location.trim().length < 3) return 'Location must be at least 3 characters.';
-    if (!/^[6-9]\d{9}$/.test(form.contact_number.trim()))
-      return 'Please enter a valid 10-digit contact number.';
-    const capacity = Number(form.daily_capacity);
-    if (!capacity || capacity <= 0) return 'Daily capacity must be a number greater than zero.';
-    return '';
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-
-    const validationError = validate();
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-
-    setError('');
-    setIsSubmitting(true);
-
-    try {
-      await onSubmit({
-        ...form,
-        daily_capacity: Number(form.daily_capacity),
+  useEffect(() => {
+    if (initialData) {
+      reset({
+        code: initialData.code || '',
+        name: initialData.name || '',
+        location: initialData.location || '',
+        district: initialData.district || '',
+        address: initialData.address || '',
+        contact_number: initialData.contact_number || '',
+        opening_time: initialData.opening_time?.slice(0, 5) || '08:00',
+        closing_time: initialData.closing_time?.slice(0, 5) || '18:00',
       });
-    } catch (submitError) {
-      setError(submitError.message || 'Something went wrong.');
-    } finally {
-      setIsSubmitting(false);
     }
-  };
+  }, [initialData, reset]);
 
   return (
-    <form onSubmit={handleSubmit} noValidate>
-      {error && <div className="alert alert-danger py-2">{error}</div>}
-
-      <div className="mb-3">
-        <label htmlFor="name" className="form-label fw-medium">
-          Centre Name *
-        </label>
-        <input
-          id="name" name="name" type="text" className="form-control"
-          placeholder="e.g. Main Procurement Centre"
-          value={form.name} onChange={handleChange}
+    <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Input
+          label="Centre Code"
+          placeholder="LDH"
+          disabled={isEdit}
+          error={errors.code?.message}
+          {...register('code', {
+            required: 'Code is required.',
+            pattern: { value: /^[A-Za-z0-9]{2,10}$/, message: '2–10 alphanumeric chars.' },
+          })}
+        />
+        <Input
+          label="District"
+          placeholder="Ludhiana"
+          error={errors.district?.message}
+          {...register('district', { required: 'District is required.' })}
         />
       </div>
-
-      <div className="mb-3">
-        <label htmlFor="location" className="form-label fw-medium">
-          Location *
-        </label>
-        <input
-          id="location" name="location" type="text" className="form-control"
-          placeholder="e.g. Kapurthala Road, Jalandhar"
-          value={form.location} onChange={handleChange}
+      <Input
+        label="Centre Name"
+        placeholder="Ludhiana Grain Mandi"
+        error={errors.name?.message}
+        {...register('name', { required: 'Centre name is required.' })}
+      />
+      <Input
+        label="Location / Market Area"
+        placeholder="Gill Road, Ludhiana"
+        error={errors.location?.message}
+        {...register('location', { required: 'Location is required.' })}
+      />
+      <Input
+        label="Full Address"
+        placeholder="Plot 14, New Grain Market..."
+        {...register('address')}
+      />
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+        <Input
+          label="Contact Number"
+          placeholder="9815100101"
+          error={errors.contact_number?.message}
+          {...register('contact_number', {
+            required: 'Contact number is required.',
+            pattern: { value: /^\d{10,15}$/, message: '10–15 digits.' },
+          })}
+        />
+        <Input
+          type="time"
+          label="Opening Time"
+          error={errors.opening_time?.message}
+          {...register('opening_time', { required: 'Required.' })}
+        />
+        <Input
+          type="time"
+          label="Closing Time"
+          error={errors.closing_time?.message}
+          {...register('closing_time', { required: 'Required.' })}
         />
       </div>
-
-      <div className="row g-3">
-        <div className="col-md-6">
-          <label htmlFor="contact_number" className="form-label fw-medium">
-            Contact Number *
-          </label>
-          <input
-            id="contact_number" name="contact_number" type="tel" maxLength={10}
-            className="form-control" placeholder="9876543210"
-            value={form.contact_number} onChange={handleChange}
-          />
-        </div>
-
-        <div className="col-md-6">
-          <label htmlFor="daily_capacity" className="form-label fw-medium">
-            Daily Capacity *
-          </label>
-          <input
-            id="daily_capacity" name="daily_capacity" type="number" min="1"
-            className="form-control" placeholder="e.g. 150"
-            value={form.daily_capacity} onChange={handleChange}
-          />
-          <div className="form-text">Maximum farmers this centre can serve per day.</div>
-        </div>
-      </div>
-
-      <div className="d-flex justify-content-end gap-2 mt-4">
-        <button
-          type="button" className="btn btn-outline-secondary"
-          onClick={onCancel} disabled={isSubmitting}
-        >
+      <div className="flex justify-end gap-2 pt-2">
+        <Button variant="secondary" onClick={onCancel} disabled={isSubmitting}>
           Cancel
-        </button>
-        <button type="submit" className="btn btn-agri" disabled={isSubmitting}>
-          {isSubmitting ? (
-            <>
-              <span className="spinner-border spinner-border-sm me-2" />
-              Saving...
-            </>
-          ) : initialValues ? (
-            'Save Changes'
-          ) : (
-            'Create Centre'
-          )}
-        </button>
+        </Button>
+        <Button type="submit" isLoading={isSubmitting}>
+          {isEdit ? 'Save Changes' : 'Create Centre'}
+        </Button>
       </div>
     </form>
   );

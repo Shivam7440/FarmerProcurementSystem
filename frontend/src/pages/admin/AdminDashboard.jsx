@@ -1,185 +1,144 @@
 import { useCallback } from 'react';
 import { Link } from 'react-router-dom';
+import {
+  BarChart3,
+  Building2,
+  CheckCircle2,
+  ClipboardList,
+  IndianRupee,
+  RefreshCw,
+  ShieldCheck,
+  Tags,
+  UserCog,
+  Users,
+  Wheat,
+} from 'lucide-react';
 
-import ErrorMessage from '../../components/common/ErrorMessage';
-import Loader from '../../components/common/Loader';
+import Button from '../../components/common/Button';
+import Card, { CardBody, CardHeader, CardTitle } from '../../components/common/Card';
+import ErrorState from '../../components/common/ErrorState';
 import PageHeader from '../../components/common/PageHeader';
+import { SkeletonStatRow } from '../../components/common/Skeleton';
 import StatCard from '../../components/common/StatCard';
 import { useFetch } from '../../hooks/useFetch';
 import { usePageTitle } from '../../hooks/usePageTitle';
-import { staffDashboardService } from '../../services/staffDashboardService';
+import { adminService } from '../../services/adminService';
 import { formatCurrency } from '../../utils/formatters';
 
-/**
- * Admin landing dashboard.
- *
- * Deliberately reuses the staff operational dashboard's data (Step 13)
- * as the top section — an admin's day-to-day concern overlaps heavily
- * with staff's — then adds platform-wide quick links a staff account
- * doesn't have permission to reach.
- */
 const AdminDashboard = () => {
   usePageTitle('Admin Dashboard');
-
-  const fetchDashboard = useCallback(() => staffDashboardService.getDashboard(), []);
-  const { data, isLoading, error, refetch } = useFetch(fetchDashboard);
+  const fetchReport = useCallback(() => adminService.getReport(), []);
+  const { data, isLoading, error, refetch } = useFetch(fetchReport);
 
   if (isLoading && !data) {
-    return <Loader message="Loading dashboard..." fullPage={false} />;
+    return <SkeletonStatRow count={8} />;
   }
 
   if (error && !data) {
-    return <ErrorMessage message={error} onRetry={refetch} />;
+    return <ErrorState message={error} onRetry={refetch} />;
   }
 
-  const {
-    booking_stats: bookingStats,
-    procurement_stats: procurementStats,
-    payment_stats: paymentStats,
-    active_centre_count: activeCentreCount,
-  } = data ?? {};
+  const { platform_totals: pt, booking_summary: bs, procurement_summary: ps, payment_summary: pays } = data || {};
 
   return (
-    <div>
-      <PageHeader title="Admin Dashboard" subtitle="System-wide overview and controls">
-        <button className="btn btn-outline-secondary" onClick={refetch} disabled={isLoading}>
-          {isLoading ? 'Refreshing...' : '↻ Refresh'}
-        </button>
+    <div className="space-y-6">
+      <PageHeader title="Admin Control Center" subtitle="System-wide metrics across all Punjab procurement centres">
+        <Button variant="secondary" size="sm" onClick={refetch} disabled={isLoading}>
+          <RefreshCw className={`h-4 w-4 ${isLoading ? 'animate-spin' : ''}`} />
+          Refresh
+        </Button>
+        <Link to="/admin/reports">
+          <Button variant="lime" size="sm">
+            <BarChart3 className="h-4 w-4" />
+            View Analytics
+          </Button>
+        </Link>
       </PageHeader>
 
-      <div className="row g-3 mb-4">
-        <div className="col-12 col-sm-6 col-xl-3">
-          <StatCard
-            icon="📋"
-            label="Today's Bookings"
-            value={bookingStats?.total ?? 0}
-            subtext={`${bookingStats?.completed ?? 0} completed`}
-            variant="success"
-          />
-        </div>
-
-        <div className="col-12 col-sm-6 col-xl-3">
-          <StatCard
-            icon="🏢"
-            label="Active Centres"
-            value={activeCentreCount ?? 0}
-            subtext="Currently operational"
-            variant="primary"
-          />
-        </div>
-
-        <div className="col-12 col-sm-6 col-xl-3">
-          <StatCard
-            icon="🌾"
-            label="Procurement Today"
-            value={procurementStats?.total_records ?? 0}
-            subtext={`${procurementStats?.total_quantity ?? 0} units`}
-            variant="warning"
-          />
-        </div>
-
-        <div className="col-12 col-sm-6 col-xl-3">
-          <StatCard
-            icon="💰"
-            label="Paid Out Today"
-            value={formatCurrency(paymentStats?.paid_total ?? 0)}
-            subtext={`${paymentStats?.pending_count ?? 0} pending`}
-            variant="info"
-          />
-        </div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard
+          icon={Users}
+          label="Registered Farmers"
+          value={pt?.total_farmers ?? 0}
+          subtext={`${pt?.total_staff ?? 0} staff accounts`}
+        />
+        <StatCard
+          icon={Building2}
+          label="Active Centres"
+          value={`${pt?.active_centres ?? 0} / ${pt?.total_centres ?? 0}`}
+          subtext="Punjab Mandi Network"
+        />
+        <StatCard
+          icon={ClipboardList}
+          label="Total Bookings"
+          value={bs?.total ?? 0}
+          subtext={`${bs?.completed ?? 0} completed • ${bs?.cancelled ?? 0} cancelled`}
+        />
+        <StatCard
+          icon={CheckCircle2}
+          label="Completion Rate"
+          value={`${bs?.completion_rate ?? 0}%`}
+          subtext={`${bs?.no_show ?? 0} no-shows`}
+        />
+        <StatCard
+          icon={Wheat}
+          label="Procurement Quantity"
+          value={`${ps?.total_quantity ?? '0.00'} Qtl`}
+          subtext={`${ps?.total_records ?? 0} deliveries`}
+        />
+        <StatCard
+          icon={IndianRupee}
+          label="Total Procurement Value"
+          value={formatCurrency(ps?.total_value ?? 0)}
+          subtext="Verified server totals"
+          highlight
+        />
+        <StatCard
+          icon={IndianRupee}
+          label="Total Paid Out"
+          value={formatCurrency(pays?.total_paid_amount ?? 0)}
+          subtext={`${pays?.total_entries ?? 0} payment entries`}
+        />
+        <StatCard
+          icon={IndianRupee}
+          label="Pending / Partial Balance"
+          value={formatCurrency(pays?.pending_amount ?? 0)}
+          subtext={`${pays?.pending_count ?? 0} procurements open`}
+        />
       </div>
 
-      <div className="row g-4">
-        <div className="col-12 col-lg-8">
-          <div className="card border-0 shadow-sm h-100">
-            <div className="card-header bg-white border-bottom fw-semibold py-3">
-              Administrative Controls
-            </div>
-
-            <div className="card-body">
-              <div className="row g-3">
-                <div className="col-12 col-sm-6">
-                  <Link
-                    to="/admin/users"
-                    className="btn btn-outline-secondary w-100 text-start py-3"
-                  >
-                    👥 <span className="fw-medium ms-2">Manage Users</span>
-                    <div className="small text-muted mt-1">
-                      View, search, and deactivate farmer and staff accounts
-                    </div>
-                  </Link>
+      <Card>
+        <CardHeader>
+          <CardTitle>Administration Shortcuts</CardTitle>
+        </CardHeader>
+        <CardBody className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {[
+            { to: '/admin/users', icon: Users, title: 'User Management', desc: 'Search, inspect, and activate/deactivate accounts' },
+            { to: '/admin/staff', icon: UserCog, title: 'Staff & Centre Assignment', desc: 'Create staff accounts and assign centres' },
+            { to: '/admin/centres', icon: Building2, title: 'Centres & Monitoring', desc: 'Add, configure, and monitor mandi centres' },
+            { to: '/admin/crop-prices', icon: Tags, title: 'Crop Price Table', desc: 'Maintain MSP & reference prices with history' },
+            { to: '/admin/reports', icon: BarChart3, title: 'Analytics & CSV Exports', desc: 'Charts by crop, centre, month, and status' },
+            { to: '/admin/audit-logs', icon: ShieldCheck, title: 'Audit Logs', desc: 'Inspect immutable operational audit trails' },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <Link
+                key={item.to}
+                to={item.to}
+                className="flex items-start gap-3.5 rounded-2xl border border-border bg-cream/40 p-4 transition-colors hover:border-forest hover:bg-cream"
+              >
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-forest text-lime">
+                  <Icon className="h-5 w-5" />
                 </div>
-
-                <div className="col-12 col-sm-6">
-                  <Link
-                    to="/admin/staff"
-                    className="btn btn-outline-secondary w-100 text-start py-3"
-                  >
-                    🧑‍💼 <span className="fw-medium ms-2">Staff Accounts</span>
-                    <div className="small text-muted mt-1">
-                      Create new staff or admin accounts
-                    </div>
-                  </Link>
+                <div>
+                  <div className="font-bold text-ink">{item.title}</div>
+                  <div className="mt-0.5 text-xs text-muted">{item.desc}</div>
                 </div>
-
-                <div className="col-12 col-sm-6">
-                  <Link
-                    to="/admin/centres"
-                    className="btn btn-outline-secondary w-100 text-start py-3"
-                  >
-                    🏢 <span className="fw-medium ms-2">Procurement Centres</span>
-                    <div className="small text-muted mt-1">
-                      Add, edit, and manage all centres
-                    </div>
-                  </Link>
-                </div>
-
-                <div className="col-12 col-sm-6">
-                  <Link
-                    to="/admin/reports"
-                    className="btn btn-outline-secondary w-100 text-start py-3"
-                  >
-                    📊 <span className="fw-medium ms-2">System Reports</span>
-                    <div className="small text-muted mt-1">
-                      Cross-centre procurement and payment analytics
-                    </div>
-                  </Link>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div className="col-12 col-lg-4">
-          <div className="card border-0 shadow-sm h-100">
-            <div className="card-header bg-white border-bottom fw-semibold py-3">
-              Shared with Staff
-            </div>
-
-            <div className="card-body d-flex flex-column gap-2">
-              <Link to="/staff/queue" className="btn btn-outline-secondary text-start">
-                ⏱️ Queue Control
               </Link>
-
-              <Link to="/staff/slots" className="btn btn-outline-secondary text-start">
-                📅 Slot Management
-              </Link>
-
-              <Link to="/staff/procurement" className="btn btn-outline-secondary text-start">
-                🌾 Procurement Records
-              </Link>
-
-              <Link to="/staff/payments" className="btn btn-outline-secondary text-start">
-                💰 Payment Tracking
-              </Link>
-
-              <Link to="/staff/farmers" className="btn btn-outline-secondary text-start">
-                👥 Farmer Directory
-              </Link>
-            </div>
-          </div>
-        </div>
-      </div>
+            );
+          })}
+        </CardBody>
+      </Card>
     </div>
   );
 };

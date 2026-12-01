@@ -1,155 +1,207 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { CheckCircle2, ClipboardList, Receipt, Search, XCircle } from 'lucide-react';
 
+import Button from '../../components/common/Button';
+import Card from '../../components/common/Card';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import EmptyState from '../../components/common/EmptyState';
-import ErrorMessage from '../../components/common/ErrorMessage';
-import Loader from '../../components/common/Loader';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
 import PageHeader from '../../components/common/PageHeader';
+import Pagination from '../../components/common/Pagination';
+import { SkeletonTableRows } from '../../components/common/Skeleton';
 import StatusBadge from '../../components/common/StatusBadge';
+import Table from '../../components/common/Table';
+import Tabs from '../../components/common/Tabs';
+import TokenPill from '../../components/queue/TokenPill';
 import { useToast } from '../../context/ToastContext';
-import { useFetch } from '../../hooks/useFetch';
+import { useDebounce } from '../../hooks/useDebounce';
 import { usePageTitle } from '../../hooks/usePageTitle';
 import { getErrorMessage } from '../../services/api';
 import { bookingService } from '../../services/bookingService';
-import { formatDate, formatDateTime, formatTime, formatToken } from '../../utils/formatters';
+import { formatDate, formatTime } from '../../utils/formatters';
 
-const CANCELLABLE_STATUSES = ['BOOKED', 'WAITING'];
+const STATUS_TABS = [
+  { value: '', label: 'All' },
+  { value: 'confirmed,waiting,called,serving', label: 'Active' },
+  { value: 'completed', label: 'Completed' },
+  { value: 'cancelled,no_show', label: 'Cancelled / No-Show' },
+];
 
-/**
- * Farmer's booking history and management screen.
- *
- * Shows every booking (active and past) with the ability to cancel
- * anything still in BOOKED or WAITING status.
- */
 const MyBookings = () => {
   usePageTitle('My Bookings');
-
   const toast = useToast();
 
-  const fetchBookings = useCallback(() => bookingService.list(), []);
-  const { data: bookings, isLoading, error, refetch, setData } = useFetch(fetchBookings);
+  const [statusFilter, setStatusFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
+  const [page, setPage] = useState(1);
 
-  const [pendingCancel, setPendingCancel] = useState(null);
+  const [result, setResult] = useState({ count: 0, results: [] });
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
+
+  const [cancelTarget, setCancelTarget] = useState(null);
   const [isCancelling, setIsCancelling] = useState(false);
 
-  const handleCancel = async () => {
-    if (!pendingCancel) return;
+  const loadBookings = useCallback(async (targetPage = page) => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const data = await bookingService.listMine({
+        status: statusFilter || undefined,
+        q: debouncedSearch || undefined,
+        page: targetPage,
+        pageSize: 10,
+      });
+      setResult(data);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [statusFilter, debouncedSearch, page]);
 
+  useEffect(() => {
+    loadBookings(page);
+  }, [loadBookings, page]);
+
+  const handleCheckIn = async (booking) => {
+    try {
+      await bookingService.checkIn(booking.id);
+      toast.success(`Checked in with token ${booking.token_number}.`);
+      loadBookings(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  };
+
+  const handleConfirmCancel = async () => {
+    if (!cancelTarget) return;
     setIsCancelling(true);
     try {
-      await bookingService.cancel(pendingCancel.id);
-      toast.success('Booking cancelled successfully.');
-      setData((current) =>
-        current.map((booking) =>
-          booking.id === pendingCancel.id
-            ? { ...booking, status: 'CANCELLED' }
-            : booking,
-        ),
-      );
-      setPendingCancel(null);
-    } catch (cancelError) {
-      toast.error(getErrorMessage(cancelError));
-      setPendingCancel(null);
+      await bookingService.cancel(cancelTarget.id, 'Cancelled by farmer');
+      toast.success(`Booking ${cancelTarget.token_number} cancelled.`);
+      setCancelTarget(null);
+      loadBookings(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     } finally {
       setIsCancelling(false);
     }
   };
 
-  if (isLoading && !bookings) {
-    return <Loader message="Loading your bookings..." fullPage={false} />;
-  }
-
-  if (error && !bookings) {
-    return <ErrorMessage message={error} onRetry={refetch} />;
-  }
-
   return (
-    <div>
-      <PageHeader title="My Bookings" subtitle="All your procurement slot bookings">
-        <button className="btn btn-outline-secondary" onClick={refetch} disabled={isLoading}>
-          ↻ Refresh
-        </button>
+    <div className="space-y-6">
+      <PageHeader title="My Bookings" subtitle="View your tokens, check in for your slot, or download receipts">
+        <Link to="/book-slot">
+          <Button variant="primary" size="sm">Book New Slot</Button>
+        </Link>
       </PageHeader>
 
-      {bookings && bookings.length === 0 ? (
-        <EmptyState
-          icon="📋"
-          title="No bookings yet"
-          message="You haven't booked any procurement slots. Book one to get started."
-          actionLabel="Book a Slot"
-          actionTo="/book-slot"
+      <div className="flex flex-col justify-between gap-4 md:flex-row md:items-center">
+        <Tabs
+          activeTab={statusFilter}
+          onChange={(val) => {
+            setStatusFilter(val);
+            setPage(1);
+          }}
+          tabs={STATUS_TABS}
         />
-      ) : (
-        <div className="row g-3">
-          {bookings?.map((booking) => {
-            const canCancel = CANCELLABLE_STATUSES.includes(booking.status);
+        <div className="relative w-full md:w-72">
+          <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-muted" />
+          <Input
+            placeholder="Search token or centre..."
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            className="pl-10"
+          />
+        </div>
+      </div>
 
-            return (
-              <div key={booking.id} className="col-12">
-                <div className="card border-0 shadow-sm">
-                  <div className="card-body">
-                    <div className="row align-items-center g-3">
-                      <div className="col-auto text-center">
-                        <div className="text-muted small text-uppercase fw-semibold">
-                          Token
-                        </div>
-                        <div className="fw-bold fs-3 text-agri">
-                          {formatToken(booking.token_number)}
-                        </div>
-                        <StatusBadge status={booking.status} />
-                      </div>
+      {error && <ErrorState message={error} onRetry={() => loadBookings(page)} />}
 
-                      <div className="col">
-                        <div className="fw-semibold">{booking.centre?.name}</div>
-                        <div className="text-muted small mb-2">
-                          {booking.centre?.location}
-                        </div>
-                        <div className="d-flex flex-wrap gap-3 small">
-                          <span>📅 {formatDate(booking.slot?.date)}</span>
-                          <span>
-                            🕐 {formatTime(booking.slot?.start_time)} –{' '}
-                            {formatTime(booking.slot?.end_time)}
-                          </span>
-                          <span>👥 Queue position: {booking.queue_position}</span>
-                        </div>
-                        <div className="text-muted small mt-1">
-                          Booked on {formatDateTime(booking.created_at)}
-                        </div>
-                      </div>
-
-                      {canCancel && (
-                        <div className="col-auto">
-                          <button
-                            className="btn btn-outline-danger btn-sm"
-                            onClick={() => setPendingCancel(booking)}
-                          >
-                            Cancel Booking
-                          </button>
-                        </div>
+      <Card>
+        {isLoading ? (
+          <Table columns={[{ label: 'Token' }, { label: 'Centre' }, { label: 'Slot' }, { label: 'Status' }, { label: 'Actions' }]}>
+            <SkeletonTableRows rows={5} cols={5} />
+          </Table>
+        ) : result.results.length === 0 ? (
+          <div className="p-6">
+            <EmptyState
+              icon={ClipboardList}
+              title="No bookings found"
+              message="Try clearing filters or book a new slot to get started."
+            />
+          </div>
+        ) : (
+          <>
+            <Table
+              columns={[
+                { label: 'Token' },
+                { label: 'Centre' },
+                { label: 'Date & Window' },
+                { label: 'Status' },
+                { label: 'Actions' },
+              ]}
+            >
+              {result.results.map((b) => (
+                <tr key={b.id} className="hover:bg-cream/40">
+                  <td className="px-4 py-3.5">
+                    <TokenPill token={b.token_number} />
+                  </td>
+                  <td className="px-4 py-3.5 font-medium text-ink">{b.centre_name}</td>
+                  <td className="px-4 py-3.5 text-sm text-muted">
+                    <div className="font-medium text-ink">{formatDate(b.slot_date)}</div>
+                    <div>{formatTime(b.slot_start_time)} – {formatTime(b.slot_end_time)}</div>
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <StatusBadge status={b.status} />
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {b.status === 'confirmed' && (
+                        <Button size="sm" variant="lime" onClick={() => handleCheckIn(b)}>
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Check In
+                        </Button>
+                      )}
+                      {(b.status === 'confirmed' || b.status === 'waiting') && (
+                        <Button size="sm" variant="secondary" onClick={() => setCancelTarget(b)}>
+                          <XCircle className="h-3.5 w-3.5 text-red-700" />
+                          Cancel
+                        </Button>
+                      )}
+                      {b.procurement_id && (
+                        <Link to={`/receipts/${b.procurement_id}`}>
+                          <Button size="sm" variant="ghost">
+                            <Receipt className="h-3.5 w-3.5" />
+                            Receipt
+                          </Button>
+                        </Link>
                       )}
                     </div>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+                  </td>
+                </tr>
+              ))}
+            </Table>
+            <Pagination page={page} pageSize={10} count={result.count} onPageChange={setPage} />
+          </>
+        )}
+      </Card>
 
       <ConfirmDialog
-        isOpen={Boolean(pendingCancel)}
-        title="Cancel Booking?"
-        message={
-          pendingCancel
-            ? `Are you sure you want to cancel your booking (Token #${pendingCancel.token_number})? This will free up your spot for another farmer.`
-            : ''
-        }
+        isOpen={Boolean(cancelTarget)}
+        title="Cancel Booking"
+        message={`Are you sure you want to cancel booking ${cancelTarget?.token_number}? Cancellations are only permitted up to 2 hours before slot start.`}
         confirmLabel="Cancel Booking"
-        cancelLabel="Keep Booking"
-        variant="danger"
-        isProcessing={isCancelling}
-        onConfirm={handleCancel}
-        onCancel={() => setPendingCancel(null)}
+        isConfirming={isCancelling}
+        onConfirm={handleConfirmCancel}
+        onCancel={() => setCancelTarget(null)}
       />
     </div>
   );

@@ -47,21 +47,21 @@
 - [x] Commit Phase 4
 
 ## Phase 5: Frontend Feature Integration (P0)
-- [ ] Auth pages (Login, Register with React Hook Form) & ProtectedRoute
-- [ ] Farmer pages (Dashboard, Centres/BookSlot, MyBookings + Check-in + Cancel, Live Queue Tracker, Payments, Notifications, Profile & Change Password)
-- [ ] Staff pages (StaffDashboard, QueueControl with Call Next / Mark Serving / No-show / Record Procurement, SlotManagement, CentreManagement, ProcurementManagement, PaymentManagement with installments)
-- [ ] Admin pages (AdminDashboard, UserManagement, StaffAccounts with centre assignment, CentreMonitoring)
-- [ ] Verify loading, empty, error, and success states against seeded backend
-- [ ] Commit Phase 5
+- [x] Auth pages (Login, Register with React Hook Form) & ProtectedRoute
+- [x] Farmer pages (Dashboard, Centres/BookSlot, MyBookings + Check-in + Cancel, Live Queue Tracker, Payments, Notifications, Profile & Change Password)
+- [x] Staff pages (StaffDashboard, QueueControl with Call Next / Mark Serving / No-show / Record Procurement, SlotManagement, CentreManagement, ProcurementManagement, PaymentManagement with installments)
+- [x] Admin pages (AdminDashboard, UserManagement, StaffAccounts with centre assignment, CentreMonitoring)
+- [x] Verify loading, empty, error, and success states against seeded backend
+- [x] Commit Phase 5
 
 ## Phase 6: P1 Features
-- [ ] Admin Analytics endpoint & Recharts dashboard (daily volume, monthly trend, crop distribution, centre performance, payment status, completion rate, farmer registration growth) + CSV exports
-- [ ] Staff procurement & payment CSV exports + enhanced Farmer Directory (district/village filters, full history)
-- [ ] Admin Crop Price management UI
-- [ ] Admin Audit Log viewer UI
-- [ ] Printable Receipt page (`/receipts/:id`) with print stylesheet
-- [ ] Server-side pagination, debounced search, filtering, sorting across lists
-- [ ] Commit Phase 6
+- [x] Admin Analytics endpoint & Recharts dashboard (daily volume, monthly trend, crop distribution, centre performance, payment status, completion rate, farmer registration growth) + CSV exports
+- [x] Staff procurement & payment CSV exports + enhanced Farmer Directory (district/village filters, full history)
+- [x] Admin Crop Price management UI
+- [x] Admin Audit Log viewer UI
+- [x] Printable Receipt page (`/receipts/:id`) with print stylesheet
+- [x] Server-side pagination, debounced search, filtering, sorting across lists
+- [x] Commit Phase 6
 
 ## Phase 7: Full Test Run & Verification
 - [ ] Run backend `pytest` suite (including P0, P1, query-count N+1 assertions, real Postgres concurrency tests, Channels WebSocket tests)

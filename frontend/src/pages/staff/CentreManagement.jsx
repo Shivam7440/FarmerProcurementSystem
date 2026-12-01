@@ -1,411 +1,249 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Building2, Edit2, Plus, Search, Trash2 } from 'lucide-react';
 
+import CentreForm from '../../components/centres/CentreForm';
+import Button from '../../components/common/Button';
+import Card from '../../components/common/Card';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import EmptyState from '../../components/common/EmptyState';
-import ErrorMessage from '../../components/common/ErrorMessage';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
 import Modal from '../../components/common/Modal';
 import PageHeader from '../../components/common/PageHeader';
-import { usePageTitle } from '../../hooks/usePageTitle';
+import Pagination from '../../components/common/Pagination';
 import { SkeletonTableRows } from '../../components/common/Skeleton';
+import StatusBadge from '../../components/common/StatusBadge';
+import Table from '../../components/common/Table';
 import ToggleSwitch from '../../components/common/ToggleSwitch';
-import CentreForm from '../../components/centres/CentreForm';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../hooks/useAuth';
 import { useDebounce } from '../../hooks/useDebounce';
+import { usePageTitle } from '../../hooks/usePageTitle';
 import { getErrorMessage } from '../../services/api';
 import { centreService } from '../../services/centreService';
+import { ROLES } from '../../utils/constants';
+import { formatTime } from '../../utils/formatters';
 
-/**
- * Staff/Admin procurement centre management screen.
- *
- * Covers every spec requirement from Section 6:
- *   Add, Edit, Delete, View list, Activate/Deactivate.
- *
- * This page establishes the CRUD-table pattern reused (with small
- * variations) for slots in Step 6, procurement records in Step 10, and
- * admin user/staff management in Step 14.
- */
 const CentreManagement = () => {
   usePageTitle('Procurement Centres');
   const toast = useToast();
+  const { user, role } = useAuth();
+  const isAdmin = role === ROLES.ADMIN;
+  const assignedIds = new Set((user?.assigned_centres || []).map((c) => c.id));
 
-  const [centres, setCentres] = useState([]);
-  const [pagination, setPagination] = useState({
-    page: 1,
-    total_pages: 1,
-    total: 0,
-  });
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState({ count: 0, results: [] });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [search, setSearch] = useState('');
-  const debouncedSearch = useDebounce(search, 400);
-  const [statusFilter, setStatusFilter] = useState('all'); // all | active | inactive
-
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [editingCentre, setEditingCentre] = useState(null);
-
-  const [pendingDelete, setPendingDelete] = useState(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  const [togglingId, setTogglingId] = useState(null);
-
-  const loadCentres = useCallback(
-    async (page = 1) => {
-      setIsLoading(true);
-      setError('');
-
-      try {
-        const isActive =
-          statusFilter === 'all'
-            ? undefined
-            : statusFilter === 'active';
-
-        const result = await centreService.list({
-          q: debouncedSearch,
-          isActive,
-          page,
-          pageSize: 10,
-        });
-
-        setCentres(result.centres);
-        setPagination(result.pagination);
-      } catch (fetchError) {
-        setError(getErrorMessage(fetchError));
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [debouncedSearch, statusFilter],
-  );
+  const loadCentres = useCallback(async (targetPage = page) => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const res = await centreService.list({ q: debouncedSearch || undefined, page: targetPage, pageSize: 15 });
+      setData(res);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [debouncedSearch, page]);
 
   useEffect(() => {
-    loadCentres(1);
-  }, [loadCentres]);
+    loadCentres(page);
+  }, [loadCentres, page]);
 
-  // -------------------------------------------------------------------
-  // Create / Edit
-  // -------------------------------------------------------------------
-  const openCreateForm = () => {
-    setEditingCentre(null);
-    setIsFormOpen(true);
-  };
-
-  const openEditForm = (centre) => {
-    setEditingCentre(centre);
-    setIsFormOpen(true);
-  };
-
-  const handleFormSubmit = async (payload) => {
-    if (editingCentre) {
-      await centreService.update(editingCentre.id, payload);
-      toast.success('Centre updated successfully.');
-    } else {
-      await centreService.create(payload);
-      toast.success('Centre created successfully.');
-    }
-
-    setIsFormOpen(false);
-    setEditingCentre(null);
-    loadCentres(pagination.page);
-  };
-
-  // -------------------------------------------------------------------
-  // Activate / Deactivate
-  // -------------------------------------------------------------------
-  const handleToggleStatus = async (centre, nextValue) => {
-    setTogglingId(centre.id);
-
+  const handleSave = async (payload) => {
+    setIsSaving(true);
     try {
-      await centreService.setStatus(centre.id, nextValue);
-
-      toast.success(
-        `${centre.name} ${
-          nextValue ? 'activated' : 'deactivated'
-        }.`,
-      );
-
-      setCentres((current) =>
-        current.map((item) =>
-          item.id === centre.id
-            ? { ...item, is_active: nextValue }
-            : item,
-        ),
-      );
-    } catch (toggleError) {
-      toast.error(getErrorMessage(toggleError));
+      if (editing) {
+        await centreService.update(editing.id, payload);
+        toast.success('Centre updated.');
+      } else {
+        await centreService.create(payload);
+        toast.success('Centre created.');
+      }
+      setModalOpen(false);
+      setEditing(null);
+      loadCentres(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     } finally {
-      setTogglingId(null);
+      setIsSaving(false);
     }
   };
 
-  // -------------------------------------------------------------------
-  // Delete
-  // -------------------------------------------------------------------
-  const handleDelete = async () => {
-    if (!pendingDelete) return;
-
-    setIsDeleting(true);
-
+  const handleToggle = async (centre, isActive) => {
     try {
-      await centreService.remove(pendingDelete.id);
+      await centreService.setStatus(centre.id, isActive);
+      toast.success(`${centre.name} ${isActive ? 'activated' : 'deactivated'}.`);
+      loadCentres(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  };
 
-      toast.success(`${pendingDelete.name} deleted.`);
-
-      setPendingDelete(null);
-      loadCentres(pagination.page);
-    } catch (deleteError) {
-      toast.error(getErrorMessage(deleteError));
-      setPendingDelete(null);
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setIsDeleting(true);
+    try {
+      await centreService.remove(deleteTarget.id);
+      toast.success('Centre deleted.');
+      setDeleteTarget(null);
+      loadCentres(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     } finally {
       setIsDeleting(false);
     }
   };
 
   return (
-    <div>
+    <div className="space-y-6">
       <PageHeader
         title="Procurement Centres"
-        subtitle={`${pagination.total} centre(s) registered`}
+        subtitle={isAdmin ? 'Manage all regional procurement centres' : 'View centres and edit your assigned centre details'}
       >
-        <button
-          className="btn btn-agri"
-          onClick={openCreateForm}
-        >
-          + Add Centre
-        </button>
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-3.5 left-3.5 h-4 w-4 text-muted" />
+          <Input
+            placeholder="Search centre or code..."
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            className="pl-10"
+          />
+        </div>
+        {isAdmin && (
+          <Button
+            onClick={() => {
+              setEditing(null);
+              setModalOpen(true);
+            }}
+          >
+            <Plus className="h-4 w-4" />
+            Add Centre
+          </Button>
+        )}
       </PageHeader>
 
-      <div className="card border-0 shadow-sm">
-        <div className="card-body">
-          {/* Filters */}
-          <div className="d-flex flex-wrap gap-3 mb-3">
-            <div className="search-input-wrapper flex-grow-1">
-              <span className="search-icon">🔍</span>
+      {error && <ErrorState message={error} onRetry={() => loadCentres(page)} />}
 
-              <input
-                type="text"
-                className="form-control"
-                placeholder="Search by name or location..."
-                value={search}
-                onChange={(event) =>
-                  setSearch(event.target.value)
-                }
-              />
-            </div>
-
-            <select
-              className="form-select"
-              style={{ maxWidth: 180 }}
-              value={statusFilter}
-              onChange={(event) =>
-                setStatusFilter(event.target.value)
-              }
-            >
-              <option value="all">All Statuses</option>
-              <option value="active">Active Only</option>
-              <option value="inactive">Inactive Only</option>
-            </select>
+      <Card>
+        {isLoading ? (
+          <Table columns={[{ label: 'Code' }, { label: 'Name' }, { label: 'Hours' }, { label: 'Status' }, { label: 'Actions' }]}>
+            <SkeletonTableRows rows={4} cols={5} />
+          </Table>
+        ) : data.results.length === 0 ? (
+          <div className="p-6">
+            <EmptyState icon={Building2} title="No centres found" message="No procurement centres match your search." />
           </div>
-
-          {error && (
-            <ErrorMessage
-              message={error}
-              onRetry={() => loadCentres(1)}
-            />
-          )}
-
-          {isLoading ? (
-            <div className="table-responsive">
-              <table className="table app-table align-middle">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Location</th>
-                    <th>Contact</th>
-                    <th>Daily Capacity</th>
-                    <th>Status</th>
-                    <th className="text-end">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <SkeletonTableRows
-                    rows={5}
-                    columns={6}
-                  />
-                </tbody>
-              </table>
-            </div>
-          ) : centres.length === 0 ? (
-            <EmptyState
-              icon="🏢"
-              title="No centres found"
-              message={
-                search || statusFilter !== 'all'
-                  ? 'Try adjusting your search or filter.'
-                  : 'Add your first procurement centre to get started.'
-              }
-              actionLabel={
-                !search && statusFilter === 'all'
-                  ? '+ Add Centre'
-                  : undefined
-              }
-              onAction={
-                !search && statusFilter === 'all'
-                  ? openCreateForm
-                  : undefined
-              }
-            />
-          ) : (
-            <>
-              <div className="table-responsive">
-                <table className="table app-table align-middle">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Location</th>
-                      <th>Contact</th>
-                      <th>Daily Capacity</th>
-                      <th>Status</th>
-                      <th className="text-end">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {centres.map((centre) => (
-                      <tr key={centre.id}>
-                        <td className="fw-medium">
-                          {centre.name}
-                        </td>
-
-                        <td className="text-muted">
-                          {centre.location}
-                        </td>
-
-                        <td>
-                          {centre.contact_number}
-                        </td>
-
-                        <td>
-                          {centre.daily_capacity}
-                        </td>
-
-                        <td>
+        ) : (
+          <>
+            <Table
+              columns={[
+                { label: 'Code' },
+                { label: 'Name & Location' },
+                { label: 'Hours & Contact' },
+                { label: 'Status' },
+                { label: 'Actions' },
+              ]}
+            >
+              {data.results.map((c) => {
+                const canEdit = isAdmin || assignedIds.has(c.id);
+                return (
+                  <tr key={c.id} className="hover:bg-cream/40">
+                    <td className="px-4 py-3.5 font-mono text-sm font-bold text-forest">{c.code}</td>
+                    <td className="px-4 py-3.5 text-sm">
+                      <div className="font-semibold text-ink">{c.name}</div>
+                      <div className="text-muted">{c.location}</div>
+                    </td>
+                    <td className="px-4 py-3.5 text-sm text-muted">
+                      <div>
+                        {formatTime(c.opening_time)} – {formatTime(c.closing_time)}
+                      </div>
+                      <div>{c.contact_number}</div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-2.5">
+                        <StatusBadge status={c.is_active ? 'active' : 'inactive'} />
+                        {canEdit && (
                           <ToggleSwitch
-                            checked={centre.is_active}
-                            disabled={
-                              togglingId === centre.id
-                            }
-                            onChange={(next) =>
-                              handleToggleStatus(
-                                centre,
-                                next,
-                              )
-                            }
-                            label={
-                              centre.is_active
-                                ? 'Active'
-                                : 'Inactive'
-                            }
+                            checked={c.is_active}
+                            onChange={(val) => handleToggle(c, val)}
+                            label={`Toggle ${c.name}`}
                           />
-                        </td>
-
-                        <td className="text-end">
-                          <button
-                            className="btn btn-sm btn-outline-secondary me-2"
-                            onClick={() =>
-                              openEditForm(centre)
-                            }
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-2">
+                        {canEdit && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => {
+                              setEditing(c);
+                              setModalOpen(true);
+                            }}
                           >
+                            <Edit2 className="h-3.5 w-3.5" />
                             Edit
-                          </button>
+                          </Button>
+                        )}
+                        {isAdmin && (
+                          <Button size="sm" variant="ghost" onClick={() => setDeleteTarget(c)}>
+                            <Trash2 className="h-3.5 w-3.5 text-red-700" />
+                          </Button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </Table>
+            <Pagination page={page} pageSize={15} count={data.count} onPageChange={setPage} />
+          </>
+        )}
+      </Card>
 
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() =>
-                              setPendingDelete(centre)
-                            }
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* Pagination */}
-              {pagination.total_pages > 1 && (
-                <nav className="d-flex justify-content-center mt-3">
-                  <ul className="pagination mb-0">
-                    {Array.from(
-                      {
-                        length: pagination.total_pages,
-                      },
-                      (_, index) => index + 1,
-                    ).map((pageNumber) => (
-                      <li
-                        key={pageNumber}
-                        className={`page-item ${
-                          pageNumber === pagination.page
-                            ? 'active'
-                            : ''
-                        }`}
-                      >
-                        <button
-                          className="page-link"
-                          onClick={() =>
-                            loadCentres(pageNumber)
-                          }
-                        >
-                          {pageNumber}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </nav>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-
-      {/* Add / Edit modal */}
       <Modal
-        title={
-          editingCentre
-            ? 'Edit Centre'
-            : 'Add New Centre'
-        }
-        isOpen={isFormOpen}
-        onClose={() => setIsFormOpen(false)}
+        isOpen={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditing(null);
+        }}
+        title={editing ? 'Edit Procurement Centre' : 'Create Procurement Centre'}
       >
         <CentreForm
-          initialValues={editingCentre}
-          onSubmit={handleFormSubmit}
-          onCancel={() => setIsFormOpen(false)}
+          initialData={editing}
+          onSubmit={handleSave}
+          onCancel={() => {
+            setModalOpen(false);
+            setEditing(null);
+          }}
+          isSubmitting={isSaving}
         />
       </Modal>
 
-      {/* Delete confirmation */}
       <ConfirmDialog
-        isOpen={Boolean(pendingDelete)}
-        title="Delete Procurement Centre?"
-        message={
-          pendingDelete
-            ? `Are you sure you want to permanently delete "${pendingDelete.name}"? This cannot be undone. If this centre has slots or bookings, deletion will be blocked — deactivate it instead.`
-            : ''
-        }
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Centre"
+        message={`Delete ${deleteTarget?.name}? Centres with existing slots or bookings cannot be deleted.`}
         confirmLabel="Delete"
-        variant="danger"
-        isProcessing={isDeleting}
+        isConfirming={isDeleting}
         onConfirm={handleDelete}
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => setDeleteTarget(null)}
       />
     </div>
   );

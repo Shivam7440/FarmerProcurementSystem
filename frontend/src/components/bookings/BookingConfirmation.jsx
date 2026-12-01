@@ -1,65 +1,67 @@
+import { CheckCircle2, Calendar, Clock, MapPin } from 'lucide-react';
 import { Link } from 'react-router-dom';
+
+import Button from '../common/Button';
 import Modal from '../common/Modal';
 import StatusBadge from '../common/StatusBadge';
-import { formatDate, formatTime, formatToken } from '../../utils/formatters';
+import TokenPill from '../queue/TokenPill';
+import { formatDate, formatTime } from '../../utils/formatters';
 
-/**
- * Booking confirmation dialog, shown immediately after a successful
- * booking. Matches the spec's format exactly:
- *
- *   Booking confirmed!
- *   Centre: Main Procurement Centre
- *   Date: 25 September 2026
- *   Time: 10:00 AM - 11:00 AM
- *   Token: #42
- *   Status: WAITING
- */
-const BookingConfirmation = ({ booking, isOpen, onClose }) => {
+const BookingConfirmation = ({ booking, onClose }) => {
   if (!booking) return null;
 
   return (
-    <Modal title="" isOpen={isOpen} onClose={onClose} size="modal-sm">
-      <div className="text-center">
-        <div className="display-4 mb-2" aria-hidden="true">✅</div>
-        <h4 className="fw-bold text-agri mb-1">Booking Confirmed!</h4>
-        <p className="text-muted mb-4">
-          Please save your token number — you'll need it at the centre.
-        </p>
-
-        <div className="bg-agri-light rounded-3 p-4 mb-4">
-          <div className="text-muted small text-uppercase fw-semibold mb-1">
-            Your Token
+    <Modal
+      isOpen={Boolean(booking)}
+      onClose={onClose}
+      title="Slot Booking Confirmed"
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Close
+          </Button>
+          <Link to="/queue" onClick={onClose}>
+            <Button variant="lime">Go to Live Queue</Button>
+          </Link>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="flex items-center gap-3 rounded-2xl bg-forest p-4 text-white">
+          <CheckCircle2 className="h-7 w-7 shrink-0 text-lime" />
+          <div>
+            <div className="text-sm text-white/80">Your Queue Token</div>
+            <div className="mt-1">
+              <TokenPill token={booking.token_number} highlight size="lg" />
+            </div>
           </div>
-          <div className="token-display mb-2">{formatToken(booking.token_number)}</div>
-          <StatusBadge status={booking.status} />
         </div>
 
-        <dl className="row text-start mb-0 small">
-          <dt className="col-5 text-muted fw-normal">Centre</dt>
-          <dd className="col-7 fw-medium">{booking.centre?.name}</dd>
-
-          <dt className="col-5 text-muted fw-normal">Location</dt>
-          <dd className="col-7">{booking.centre?.location}</dd>
-
-          <dt className="col-5 text-muted fw-normal">Date</dt>
-          <dd className="col-7 fw-medium">{formatDate(booking.slot?.date)}</dd>
-
-          <dt className="col-5 text-muted fw-normal">Time</dt>
-          <dd className="col-7">
-            {formatTime(booking.slot?.start_time)} – {formatTime(booking.slot?.end_time)}
-          </dd>
-
-          <dt className="col-5 text-muted fw-normal">Queue Position</dt>
-          <dd className="col-7">{booking.queue_position}</dd>
-        </dl>
-
-        <div className="d-flex gap-2 mt-4">
-          <Link to="/my-bookings" className="btn btn-outline-secondary flex-fill" onClick={onClose}>
-            View My Bookings
-          </Link>
-          <Link to="/dashboard" className="btn btn-agri flex-fill" onClick={onClose}>
-            Go to Dashboard
-          </Link>
+        <div className="space-y-2.5 rounded-2xl border border-border bg-cream/60 p-4 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-muted">
+              <MapPin className="h-4 w-4 text-forest" /> Centre
+            </span>
+            <span className="font-semibold text-ink">{booking.centre_name}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-muted">
+              <Calendar className="h-4 w-4 text-forest" /> Date
+            </span>
+            <span className="font-semibold text-ink">{formatDate(booking.slot_date)}</span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-2 text-muted">
+              <Clock className="h-4 w-4 text-forest" /> Time Window
+            </span>
+            <span className="font-semibold text-ink">
+              {formatTime(booking.slot_start_time)} – {formatTime(booking.slot_end_time)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted">Status</span>
+            <StatusBadge status={booking.status} />
+          </div>
         </div>
       </div>
     </Modal>

@@ -1,166 +1,145 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
+import { Bell, CheckCheck } from 'lucide-react';
 
+import Button from '../../components/common/Button';
+import Card from '../../components/common/Card';
 import EmptyState from '../../components/common/EmptyState';
-import ErrorMessage from '../../components/common/ErrorMessage';
+import ErrorState from '../../components/common/ErrorState';
 import Loader from '../../components/common/Loader';
 import PageHeader from '../../components/common/PageHeader';
-import { usePageTitle } from '../../hooks/usePageTitle';
+import Pagination from '../../components/common/Pagination';
+import Tabs from '../../components/common/Tabs';
 import { useNotifications } from '../../context/NotificationContext';
-import { useFetch } from '../../hooks/useFetch';
+import { useToast } from '../../context/ToastContext';
+import { usePageTitle } from '../../hooks/usePageTitle';
 import { getErrorMessage } from '../../services/api';
 import { notificationService } from '../../services/notificationService';
 import { formatDateTime } from '../../utils/formatters';
 
-const TYPE_ICONS = {
-  REGISTRATION: '👋',
-  BOOKING_CONFIRMED: '📅',
-  BOOKING_CANCELLED: '❌',
-  QUEUE_APPROACHING: '⏱️',
-  FARMER_CALLED: '📢',
-  PROCUREMENT_COMPLETED: '🌾',
-  PAYMENT_COMPLETED: '💰',
-};
-
-/**
- * Farmer's notification inbox.
- *
- * Fetches the full history via REST on load; new arrivals during this
- * session appear immediately too, because NotificationContext's toast
- * popup (Step 12, section 11) prompts a manual "↻ Refresh" habit, and
- * because we also merge the latest live notification in directly below.
- */
 const Notifications = () => {
   usePageTitle('Notifications');
-  const { resetUnreadCount, decrementUnreadCount } = useNotifications();
-  const [filter, setFilter] = useState('all'); // all | unread
+  const toast = useToast();
+  const { decrementUnreadCount, resetUnreadCount, latestNotification } = useNotifications();
 
-  const fetchNotifications = useCallback(
-    () => notificationService.list({ unreadOnly: filter === 'unread' }),
-    [filter],
-  );
-  const { data, isLoading, error, refetch, setData } = useFetch(fetchNotifications);
+  const [filter, setFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState({ count: 0, results: [], unread_count: 0 });
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState('');
 
-  const [isMarkingAll, setIsMarkingAll] = useState(false);
-
-  const handleMarkRead = async (notification) => {
-    if (notification.is_read) return;
-
+  const loadNotifications = useCallback(async (targetPage = page) => {
+    setIsLoading(true);
+    setError('');
     try {
-      await notificationService.markAsRead(notification.id);
-      setData((current) => ({
-        ...current,
-        notifications: current.notifications.map((item) =>
-          item.id === notification.id ? { ...item, is_read: true } : item,
-        ),
-        unread_count: Math.max(0, current.unread_count - 1),
-      }));
+      const res = await notificationService.list({
+        unreadOnly: filter === 'unread',
+        page: targetPage,
+        pageSize: 15,
+      });
+      setData(res);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [filter, page]);
+
+  useEffect(() => {
+    loadNotifications(page);
+  }, [loadNotifications, page]);
+
+  useEffect(() => {
+    if (latestNotification && page === 1) {
+      loadNotifications(1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [latestNotification]);
+
+  const handleMarkRead = async (item) => {
+    if (item.is_read) return;
+    try {
+      await notificationService.markRead(item.id);
       decrementUnreadCount(1);
-    } catch {
-      // Non-critical — leave it unread if the request fails; the user
-      // can try again, no destructive consequence either way.
+      setData((prev) => ({
+        ...prev,
+        unread_count: Math.max(0, prev.unread_count - 1),
+        results: prev.results.map((n) => (n.id === item.id ? { ...n, is_read: true } : n)),
+      }));
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     }
   };
 
   const handleMarkAllRead = async () => {
-    setIsMarkingAll(true);
     try {
-      await notificationService.markAllAsRead();
-      setData((current) => ({
-        ...current,
-        notifications: current.notifications.map((item) => ({ ...item, is_read: true })),
-        unread_count: 0,
-      }));
+      await notificationService.markAllRead();
       resetUnreadCount();
-    } catch {
-      // Non-critical.
-    } finally {
-      setIsMarkingAll(false);
+      toast.success('All notifications marked as read.');
+      loadNotifications(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     }
   };
 
-  if (isLoading && !data) {
-    return <Loader message="Loading notifications..." fullPage={false} />;
-  }
-
-  if (error && !data) {
-    return <ErrorMessage message={error} onRetry={refetch} />;
-  }
-
-  const notifications = data?.notifications ?? [];
-
   return (
-    <div>
-      <PageHeader
-        title="Notifications"
-        subtitle={
-          data?.unread_count
-            ? `${data.unread_count} unread notification(s)`
-            : 'You are all caught up'
-        }
-      >
-        <div className="btn-group">
-          <button
-            className={`btn btn-sm ${filter === 'all' ? 'btn-agri' : 'btn-outline-secondary'}`}
-            onClick={() => setFilter('all')}
-          >
-            All
-          </button>
-          <button
-            className={`btn btn-sm ${filter === 'unread' ? 'btn-agri' : 'btn-outline-secondary'}`}
-            onClick={() => setFilter('unread')}
-          >
-            Unread
-          </button>
-        </div>
-
-        {data?.unread_count > 0 && (
-          <button
-            className="btn btn-sm btn-outline-secondary"
-            onClick={handleMarkAllRead}
-            disabled={isMarkingAll}
-          >
-            {isMarkingAll ? 'Marking...' : 'Mark All Read'}
-          </button>
-        )}
+    <div className="space-y-6">
+      <PageHeader title="Notifications" subtitle="Real-time alerts for bookings, queue calls, procurement, and payments">
+        <Button variant="secondary" size="sm" onClick={handleMarkAllRead} disabled={data.unread_count === 0}>
+          <CheckCheck className="h-4 w-4" />
+          Mark All Read
+        </Button>
       </PageHeader>
 
-      {notifications.length === 0 ? (
+      <Tabs
+        activeTab={filter}
+        onChange={(v) => {
+          setFilter(v);
+          setPage(1);
+        }}
+        tabs={[
+          { value: 'all', label: 'All' },
+          { value: 'unread', label: `Unread (${data.unread_count ?? 0})` },
+        ]}
+      />
+
+      {error && <ErrorState message={error} onRetry={() => loadNotifications(page)} />}
+
+      {isLoading ? (
+        <Loader message="Loading notifications..." fullPage={false} />
+      ) : data.results.length === 0 ? (
         <EmptyState
-          icon="🔔"
-          title={filter === 'unread' ? 'No unread notifications' : 'No notifications yet'}
-          message="You'll see updates about your bookings, queue status, and payments here."
+          icon={Bell}
+          title="No notifications"
+          message={filter === 'unread' ? 'You are all caught up!' : 'Notifications about your queue and payments will appear here.'}
         />
       ) : (
-        <div className="card border-0 shadow-sm">
-          <div className="list-group list-group-flush">
-            {notifications.map((notification) => (
-              <button
-                key={notification.id}
-                type="button"
-                className={`list-group-item list-group-item-action d-flex gap-3 py-3 ${
-                  !notification.is_read ? 'bg-agri-light' : ''
+        <Card>
+          <div className="divide-y divide-border">
+            {data.results.map((item) => (
+              <div
+                key={item.id}
+                className={`flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center ${
+                  item.is_read ? 'bg-surface' : 'bg-lime/15'
                 }`}
-                onClick={() => handleMarkRead(notification)}
               >
-                <span className="fs-4" aria-hidden="true">
-                  {TYPE_ICONS[notification.type] ?? '🔔'}
-                </span>
-                <div className="text-start flex-grow-1">
-                  <div className="d-flex justify-content-between align-items-start">
-                    <span className="fw-semibold">{notification.title}</span>
-                    {!notification.is_read && (
-                      <span className="badge bg-agri rounded-pill ms-2">New</span>
-                    )}
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    {!item.is_read && <span className="h-2 w-2 rounded-full bg-forest" />}
+                    <span className="font-bold text-ink">{item.title}</span>
                   </div>
-                  <div className="text-muted small mb-1">{notification.message}</div>
-                  <div className="text-muted" style={{ fontSize: '0.75rem' }}>
-                    {formatDateTime(notification.created_at)}
-                  </div>
+                  <p className="text-sm text-ink/90">{item.message}</p>
+                  <div className="text-xs text-muted">{formatDateTime(item.created_at)}</div>
                 </div>
-              </button>
+                {!item.is_read && (
+                  <Button size="sm" variant="secondary" onClick={() => handleMarkRead(item)}>
+                    Mark read
+                  </Button>
+                )}
+              </div>
             ))}
           </div>
-        </div>
+          <Pagination page={page} pageSize={15} count={data.count} onPageChange={setPage} />
+        </Card>
       )}
     </div>
   );

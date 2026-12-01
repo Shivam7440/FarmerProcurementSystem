@@ -1,354 +1,262 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Eye, Search, Users } from 'lucide-react';
 
+import Button from '../../components/common/Button';
+import Card, { CardBody } from '../../components/common/Card';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import EmptyState from '../../components/common/EmptyState';
-import ErrorMessage from '../../components/common/ErrorMessage';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
+import Modal from '../../components/common/Modal';
 import PageHeader from '../../components/common/PageHeader';
+import Pagination from '../../components/common/Pagination';
+import Select from '../../components/common/Select';
 import { SkeletonTableRows } from '../../components/common/Skeleton';
+import StatusBadge from '../../components/common/StatusBadge';
+import Table from '../../components/common/Table';
 import ToggleSwitch from '../../components/common/ToggleSwitch';
-import { useAuth } from '../../hooks/useAuth';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../hooks/useAuth';
 import { useDebounce } from '../../hooks/useDebounce';
 import { usePageTitle } from '../../hooks/usePageTitle';
 import { adminService } from '../../services/adminService';
 import { getErrorMessage } from '../../services/api';
-import { formatDate } from '../../utils/formatters';
+import { formatDateTime } from '../../utils/formatters';
 
-/**
- * Admin's system-wide user management screen: every account, any role,
- * searchable, with activate/deactivate control.
- *
- * Deliberately does NOT allow editing profile fields — that stays each
- * user's own privilege (farmers via Step 4, and staff/admin accounts
- * have no self-editable profile fields defined in the spec). This page
- * only controls account status.
- */
 const UserManagement = () => {
   usePageTitle('User Management');
-
-  const { user: currentUser } = useAuth();
   const toast = useToast();
+  const { user: currentUser } = useAuth();
 
-  const [users, setUsers] = useState([]);
-  const [pagination, setPagination] = useState({
-    page: 1,
-    total_pages: 1,
-    total: 0,
-  });
+  const [roleFilter, setRoleFilter] = useState('');
+  const [activeFilter, setActiveFilter] = useState('');
+  const [search, setSearch] = useState('');
+  const debouncedSearch = useDebounce(search, 300);
+  const [page, setPage] = useState(1);
+
+  const [data, setData] = useState({ count: 0, results: [] });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [search, setSearch] = useState('');
-  const debouncedSearch = useDebounce(search, 400);
-  const [roleFilter, setRoleFilter] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
+  const [confirmTarget, setConfirmTarget] = useState(null);
+  const [isUpdating, setIsUpdating] = useState(false);
+  const [detailUser, setDetailUser] = useState(null);
 
-  const [togglingId, setTogglingId] = useState(null);
-  const [pendingToggle, setPendingToggle] = useState(null);
-
-  const loadUsers = useCallback(
-    async (page = 1) => {
-      setIsLoading(true);
-      setError('');
-
-      try {
-        const isActive =
-          statusFilter === 'all'
-            ? undefined
-            : statusFilter === 'active';
-
-        const result = await adminService.listUsers({
-          role: roleFilter || undefined,
-          isActive,
-          q: debouncedSearch,
-          page,
-          pageSize: 10,
-        });
-
-        setUsers(result.users);
-        setPagination(result.pagination);
-      } catch (fetchError) {
-        setError(getErrorMessage(fetchError));
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [debouncedSearch, roleFilter, statusFilter],
-  );
+  const loadUsers = useCallback(async (targetPage = page) => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const res = await adminService.listUsers({
+        role: roleFilter || undefined,
+        isActive: activeFilter || undefined,
+        q: debouncedSearch || undefined,
+        page: targetPage,
+        pageSize: 15,
+      });
+      setData(res);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [roleFilter, activeFilter, debouncedSearch, page]);
 
   useEffect(() => {
-    loadUsers(1);
-  }, [loadUsers]);
+    loadUsers(page);
+  }, [loadUsers, page]);
 
-  const requestToggle = (user, nextValue) => {
-    if (!nextValue) {
-      setPendingToggle({ user, nextValue });
-    } else {
-      applyToggle(user, nextValue);
+  const handleConfirmToggle = async () => {
+    if (!confirmTarget) return;
+    setIsUpdating(true);
+    try {
+      const nextState = !confirmTarget.is_active;
+      await adminService.setUserStatus(confirmTarget.id, nextState);
+      toast.success(`${confirmTarget.full_name} ${nextState ? 'activated' : 'deactivated'}.`);
+      setConfirmTarget(null);
+      loadUsers(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setIsUpdating(false);
     }
   };
 
-  const applyToggle = async (user, nextValue) => {
-    setTogglingId(user.id);
-
+  const handleOpenDetail = async (userId) => {
     try {
-      await adminService.setUserStatus(
-        user.id,
-        nextValue,
-      );
-
-      toast.success(
-        `${user.full_name} ${
-          nextValue ? 'activated' : 'deactivated'
-        }.`,
-      );
-
-      setUsers((current) =>
-        current.map((item) =>
-          item.id === user.id
-            ? {
-                ...item,
-                is_active: nextValue,
-              }
-            : item,
-        ),
-      );
-    } catch (toggleError) {
-      toast.error(getErrorMessage(toggleError));
-    } finally {
-      setTogglingId(null);
-      setPendingToggle(null);
+      const detail = await adminService.getUserDetail(userId);
+      setDetailUser(detail);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     }
   };
 
   return (
-    <div>
-      <PageHeader
-        title="User Management"
-        subtitle={`${pagination.total} account(s)`}
-      />
+    <div className="space-y-6">
+      <PageHeader title="User Management" subtitle="Search, inspect, and activate or deactivate farmer, staff, and admin accounts" />
 
-      <div className="card border-0 shadow-sm">
-        <div className="card-body">
-          <div className="row g-3 mb-3">
-            <div className="col-12 col-md-4">
-              <div className="search-input-wrapper">
-                <span className="search-icon">🔍</span>
-
-                <input
-                  type="text"
-                  className="form-control"
-                  placeholder="Search name, email, or phone..."
-                  value={search}
-                  onChange={(event) =>
-                    setSearch(event.target.value)
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="col-6 col-md-4">
-              <select
-                className="form-select"
-                value={roleFilter}
-                onChange={(event) =>
-                  setRoleFilter(event.target.value)
-                }
-              >
-                <option value="">All Roles</option>
-                <option value="FARMER">Farmer</option>
-                <option value="STAFF">Staff</option>
-                <option value="ADMIN">Admin</option>
-              </select>
-            </div>
-
-            <div className="col-6 col-md-4">
-              <select
-                className="form-select"
-                value={statusFilter}
-                onChange={(event) =>
-                  setStatusFilter(event.target.value)
-                }
-              >
-                <option value="all">All Statuses</option>
-                <option value="active">
-                  Active Only
-                </option>
-                <option value="inactive">
-                  Inactive Only
-                </option>
-              </select>
-            </div>
+      <Card>
+        <CardBody className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-10 left-3.5 h-4 w-4 text-muted" />
+            <Input
+              label="Search"
+              placeholder="Name, email, or phone..."
+              value={search}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              className="pl-10"
+            />
           </div>
+          <Select
+            label="Role"
+            placeholder="All roles"
+            value={roleFilter}
+            onChange={(e) => {
+              setRoleFilter(e.target.value);
+              setPage(1);
+            }}
+            options={[
+              { value: 'FARMER', label: 'Farmer' },
+              { value: 'STAFF', label: 'Staff' },
+              { value: 'ADMIN', label: 'Admin' },
+            ]}
+          />
+          <Select
+            label="Account Status"
+            placeholder="All"
+            value={activeFilter}
+            onChange={(e) => {
+              setActiveFilter(e.target.value);
+              setPage(1);
+            }}
+            options={[
+              { value: 'true', label: 'Active' },
+              { value: 'false', label: 'Deactivated' },
+            ]}
+          />
+        </CardBody>
+      </Card>
 
-          {error && (
-            <ErrorMessage
-              message={error}
-              onRetry={() => loadUsers(1)}
-            />
-          )}
+      {error && <ErrorState message={error} onRetry={() => loadUsers(page)} />}
 
-          {isLoading ? (
-            <div className="table-responsive">
-              <table className="table app-table align-middle">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Email</th>
-                    <th>Phone</th>
-                    <th>Role</th>
-                    <th>Joined</th>
-                    <th>Status</th>
+      <Card>
+        {isLoading ? (
+          <Table columns={[{ label: 'User' }, { label: 'Role' }, { label: 'Status' }, { label: 'Joined' }, { label: 'Actions' }]}>
+            <SkeletonTableRows rows={6} cols={5} />
+          </Table>
+        ) : data.results.length === 0 ? (
+          <div className="p-6">
+            <EmptyState icon={Users} title="No users found" message="Adjust filters to find accounts." />
+          </div>
+        ) : (
+          <>
+            <Table
+              columns={[
+                { label: 'User' },
+                { label: 'Role & Centre' },
+                { label: 'Status' },
+                { label: 'Created' },
+                { label: 'Details' },
+              ]}
+            >
+              {data.results.map((u) => {
+                const isSelf = u.id === currentUser?.id;
+                return (
+                  <tr key={u.id} className="hover:bg-cream/40">
+                    <td className="px-4 py-3.5 text-sm">
+                      <div className="font-semibold text-ink">{u.full_name}</div>
+                      <div className="text-muted">
+                        {u.email} • {u.phone}
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 text-sm">
+                      <div className="font-bold text-forest">{u.role}</div>
+                      {u.assigned_centres?.length > 0 && (
+                        <div className="text-xs text-muted">
+                          {u.assigned_centres.map((c) => c.code).join(', ')}
+                        </div>
+                      )}
+                    </td>
+                    <td className="px-4 py-3.5">
+                      <div className="flex items-center gap-2.5">
+                        <StatusBadge status={u.is_active ? 'active' : 'inactive'} />
+                        <ToggleSwitch
+                          checked={u.is_active}
+                          disabled={isSelf}
+                          onChange={() => setConfirmTarget(u)}
+                          label={`Toggle ${u.full_name}`}
+                        />
+                      </div>
+                    </td>
+                    <td className="px-4 py-3.5 text-sm text-muted">{formatDateTime(u.created_at)}</td>
+                    <td className="px-4 py-3.5">
+                      <Button size="sm" variant="secondary" onClick={() => handleOpenDetail(u.id)}>
+                        <Eye className="h-3.5 w-3.5" />
+                        Inspect
+                      </Button>
+                    </td>
                   </tr>
-                </thead>
-
-                <tbody>
-                  <SkeletonTableRows
-                    rows={5}
-                    columns={6}
-                  />
-                </tbody>
-              </table>
-            </div>
-          ) : users.length === 0 ? (
-            <EmptyState
-              icon="👥"
-              title="No users found"
-              message="Try adjusting your filters."
-            />
-          ) : (
-            <>
-              <div className="table-responsive">
-                <table className="table app-table align-middle">
-                  <thead>
-                    <tr>
-                      <th>Name</th>
-                      <th>Email</th>
-                      <th>Phone</th>
-                      <th>Role</th>
-                      <th>Joined</th>
-                      <th>Status</th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {users.map((user) => (
-                      <tr key={user.id}>
-                        <td className="fw-medium">
-                          {user.full_name}
-                        </td>
-
-                        <td className="text-muted small">
-                          {user.email}
-                        </td>
-
-                        <td>{user.phone}</td>
-
-                        <td>
-                          <span className="badge bg-agri">
-                            {user.role}
-                          </span>
-                        </td>
-
-                        <td className="small">
-                          {formatDate(user.created_at)}
-                        </td>
-
-                        <td>
-                          <ToggleSwitch
-                            checked={user.is_active}
-                            disabled={
-                              togglingId === user.id ||
-                              user.id === currentUser?.id
-                            }
-                            onChange={(next) =>
-                              requestToggle(
-                                user,
-                                next,
-                              )
-                            }
-                            label={
-                              user.is_active
-                                ? 'Active'
-                                : 'Inactive'
-                            }
-                          />
-
-                          {user.id === currentUser?.id && (
-                            <div
-                              className="text-muted"
-                              style={{
-                                fontSize: '0.7rem',
-                              }}
-                            >
-                              (your account)
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {pagination.total_pages > 1 && (
-                <nav className="d-flex justify-content-center mt-3">
-                  <ul className="pagination mb-0">
-                    {Array.from(
-                      {
-                        length:
-                          pagination.total_pages,
-                      },
-                      (_, index) => index + 1,
-                    ).map((pageNumber) => (
-                      <li
-                        key={pageNumber}
-                        className={`page-item ${
-                          pageNumber ===
-                          pagination.page
-                            ? 'active'
-                            : ''
-                        }`}
-                      >
-                        <button
-                          className="page-link"
-                          onClick={() =>
-                            loadUsers(pageNumber)
-                          }
-                        >
-                          {pageNumber}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </nav>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+                );
+              })}
+            </Table>
+            <Pagination page={page} pageSize={15} count={data.count} onPageChange={setPage} />
+          </>
+        )}
+      </Card>
 
       <ConfirmDialog
-        isOpen={Boolean(pendingToggle)}
-        title="Deactivate Account?"
-        message={
-          pendingToggle
-            ? `Are you sure you want to deactivate ${pendingToggle.user.full_name}'s account? They will be unable to log in until reactivated.`
-            : ''
-        }
-        confirmLabel="Deactivate"
-        variant="danger"
-        isProcessing={
-          togglingId === pendingToggle?.user?.id
-        }
-        onConfirm={() =>
-          applyToggle(
-            pendingToggle.user,
-            pendingToggle.nextValue,
-          )
-        }
-        onCancel={() => setPendingToggle(null)}
+        isOpen={Boolean(confirmTarget)}
+        title={confirmTarget?.is_active ? 'Deactivate User' : 'Activate User'}
+        message={`Are you sure you want to ${confirmTarget?.is_active ? 'deactivate' : 'activate'} ${confirmTarget?.full_name}? Deactivated users are immediately blocked from signing in or refreshing tokens.`}
+        confirmLabel={confirmTarget?.is_active ? 'Deactivate' : 'Activate'}
+        variant={confirmTarget?.is_active ? 'danger' : 'primary'}
+        isConfirming={isUpdating}
+        onConfirm={handleConfirmToggle}
+        onCancel={() => setConfirmTarget(null)}
       />
+
+      <Modal isOpen={Boolean(detailUser)} onClose={() => setDetailUser(null)} title={detailUser?.full_name || 'User Details'}>
+        {detailUser && (
+          <div className="space-y-3 text-sm">
+            <div className="grid grid-cols-2 gap-3 rounded-2xl border border-border bg-cream/60 p-4">
+              <div>
+                <div className="text-xs text-muted">Email</div>
+                <div className="font-semibold">{detailUser.email}</div>
+              </div>
+              <div>
+                <div className="text-xs text-muted">Phone</div>
+                <div className="font-semibold">{detailUser.phone}</div>
+              </div>
+              <div>
+                <div className="text-xs text-muted">Role</div>
+                <div className="font-bold text-forest">{detailUser.role}</div>
+              </div>
+              <div>
+                <div className="text-xs text-muted">Status</div>
+                <StatusBadge status={detailUser.is_active ? 'active' : 'inactive'} />
+              </div>
+            </div>
+            {detailUser.farmer_profile && (
+              <div className="rounded-2xl border border-border p-4">
+                <div className="font-bold text-ink">Farmer Location</div>
+                <div className="mt-1 text-muted">
+                  {detailUser.farmer_profile.village}, {detailUser.farmer_profile.district}, {detailUser.farmer_profile.state}
+                </div>
+              </div>
+            )}
+            {detailUser.assigned_centres?.length > 0 && (
+              <div className="rounded-2xl border border-border p-4">
+                <div className="font-bold text-ink">Assigned Centres</div>
+                <div className="mt-1 text-muted">
+                  {detailUser.assigned_centres.map((c) => `${c.name} (${c.code})`).join(', ')}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </Modal>
     </div>
   );
 };

@@ -1,231 +1,111 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { useForm } from 'react-hook-form';
+import { User } from 'lucide-react';
 
-import ErrorMessage from '../../components/common/ErrorMessage';
+import AccountSecurity from '../../components/common/AccountSecurity';
+import Button from '../../components/common/Button';
+import Card, { CardBody, CardHeader, CardTitle } from '../../components/common/Card';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
 import Loader from '../../components/common/Loader';
 import PageHeader from '../../components/common/PageHeader';
-import { usePageTitle } from '../../hooks/usePageTitle';
 import { useToast } from '../../context/ToastContext';
 import { useAuth } from '../../hooks/useAuth';
 import { useFetch } from '../../hooks/useFetch';
+import { usePageTitle } from '../../hooks/usePageTitle';
 import { getErrorMessage } from '../../services/api';
 import { farmerService } from '../../services/farmerService';
-import { formatDateTime } from '../../utils/formatters';
 
-/**
- * Farmer profile view and edit form.
- *
- * Starts in read-only mode; "Edit Profile" switches the same fields into
- * editable inputs. Email is displayed but never editable, because it is
- * part of the login identity.
- */
 const Profile = () => {
   usePageTitle('My Profile');
-  const fetchProfile = useCallback(() => farmerService.getProfile(), []);
-  const { data: profile, isLoading, error, refetch, setData } = useFetch(fetchProfile);
-
-  const { setUser } = useAuth();
   const toast = useToast();
+  const { setUser } = useAuth();
+  const { data: profile, isLoading, error, refetch } = useFetch(farmerService.getProfile);
 
-  const [isEditing, setIsEditing] = useState(false);
-  const [form, setForm] = useState(null);
-  const [formError, setFormError] = useState('');
-  const [isSaving, setIsSaving] = useState(false);
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm({
+    defaultValues: { full_name: '', village: '', district: '', state: 'Punjab', address: '' },
+  });
 
-  // Seed the form whenever fresh profile data arrives.
   useEffect(() => {
     if (profile) {
-      setForm({
-        full_name: profile.full_name ?? '',
-        phone: profile.phone ?? '',
-        address: profile.address ?? '',
-        village: profile.village ?? '',
-        district: profile.district ?? '',
-        state: profile.state ?? '',
+      reset({
+        full_name: profile.full_name || '',
+        village: profile.village || '',
+        district: profile.district || '',
+        state: profile.state || 'Punjab',
+        address: profile.address || '',
       });
     }
-  }, [profile]);
+  }, [profile, reset]);
 
-  const handleChange = (event) => {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
-  };
-
-  const handleCancel = () => {
-    setIsEditing(false);
-    setFormError('');
-    // Reset any unsaved edits.
-    setForm({
-      full_name: profile.full_name ?? '',
-      phone: profile.phone ?? '',
-      address: profile.address ?? '',
-      village: profile.village ?? '',
-      district: profile.district ?? '',
-      state: profile.state ?? '',
-    });
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-
-    if (form.full_name.trim().length < 3) {
-      setFormError('Full name must be at least 3 characters long.');
-      return;
-    }
-    if (!/^[6-9]\d{9}$/.test(form.phone.trim())) {
-      setFormError('Please enter a valid 10-digit mobile number.');
-      return;
-    }
-
-    setFormError('');
-    setIsSaving(true);
-
+  const onSubmit = async (values) => {
     try {
-      const updated = await farmerService.updateProfile(form);
-      setData(updated);
-      // Keep the navbar/sidebar name in sync with the saved value.
-      setUser((current) =>
-        current ? { ...current, full_name: updated.full_name, phone: updated.phone } : current,
-      );
-      setIsEditing(false);
+      const updated = await farmerService.updateProfile(values);
+      setUser((prev) => (prev ? { ...prev, full_name: updated.full_name } : prev));
       toast.success('Profile updated successfully.');
-    } catch (saveError) {
-      setFormError(getErrorMessage(saveError));
-    } finally {
-      setIsSaving(false);
+      refetch();
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     }
   };
 
-  if (isLoading && !profile) {
-    return <Loader message="Loading your profile..." fullPage={false} />;
-  }
-
-  if (error && !profile) {
-    return <ErrorMessage message={error} onRetry={refetch} />;
-  }
-
-  if (!form) return null;
-
-  const fields = [
-    { name: 'full_name', label: 'Full Name', type: 'text', col: 'col-md-6' },
-    { name: 'phone', label: 'Phone Number', type: 'tel', col: 'col-md-6', maxLength: 10 },
-    { name: 'address', label: 'Address', type: 'text', col: 'col-12' },
-    { name: 'village', label: 'Village', type: 'text', col: 'col-md-4' },
-    { name: 'district', label: 'District', type: 'text', col: 'col-md-4' },
-    { name: 'state', label: 'State', type: 'text', col: 'col-md-4' },
-  ];
+  if (isLoading && !profile) return <Loader message="Loading profile..." />;
+  if (error && !profile) return <ErrorState message={error} onRetry={refetch} />;
 
   return (
-    <div>
-      <PageHeader title="My Profile" subtitle="View and update your details">
-        {!isEditing && (
-          <button className="btn btn-agri" onClick={() => setIsEditing(true)}>
-            Edit Profile
-          </button>
-        )}
-      </PageHeader>
+    <div className="space-y-6">
+      <PageHeader title="My Profile" subtitle="Manage your contact location and password" />
 
-      <div className="row g-3">
-        <div className="col-12 col-lg-4">
-          <div className="card border-0 shadow-sm text-center">
-            <div className="card-body py-4">
-              <div
-                className="sidebar-avatar bg-agri mx-auto mb-3"
-                style={{ width: 80, height: 80, fontSize: '2rem' }}
-              >
-                {profile.full_name?.charAt(0)?.toUpperCase()}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2">
+              <User className="h-5 w-5 text-forest" />
+              Farmer Details
+            </CardTitle>
+          </CardHeader>
+          <CardBody>
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-4" noValidate>
+              <Input
+                label="Full Name"
+                error={errors.full_name?.message}
+                {...register('full_name', { required: 'Full name is required.' })}
+              />
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Input label="Email" value={profile?.email || ''} disabled />
+                <Input label="Phone" value={profile?.phone || ''} disabled />
               </div>
-              <h5 className="fw-bold mb-1">{profile.full_name}</h5>
-              <p className="text-muted small mb-2">{profile.email}</p>
-              <span className="badge bg-agri">{profile.role}</span>
-
-              <hr />
-              <div className="small text-muted text-start">
-                <div className="d-flex justify-content-between mb-1">
-                  <span>Member since</span>
-                  <span>{formatDateTime(profile.created_at)}</span>
-                </div>
-                <div className="d-flex justify-content-between">
-                  <span>Last updated</span>
-                  <span>{formatDateTime(profile.updated_at)}</span>
-                </div>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <Input
+                  label="Village"
+                  error={errors.village?.message}
+                  {...register('village', { required: 'Village is required.' })}
+                />
+                <Input
+                  label="District"
+                  error={errors.district?.message}
+                  {...register('district', { required: 'District is required.' })}
+                />
               </div>
-            </div>
-          </div>
-        </div>
+              <Input
+                label="State"
+                error={errors.state?.message}
+                {...register('state', { required: 'State is required.' })}
+              />
+              <Input label="Address" {...register('address')} />
+              <Button type="submit" isLoading={isSubmitting}>
+                Save Changes
+              </Button>
+            </form>
+          </CardBody>
+        </Card>
 
-        <div className="col-12 col-lg-8">
-          <div className="card border-0 shadow-sm">
-            <div className="card-header bg-white border-bottom fw-semibold py-3">
-              {isEditing ? 'Edit Details' : 'Profile Details'}
-            </div>
-
-            <div className="card-body">
-              {formError && (
-                <div className="alert alert-danger py-2">{formError}</div>
-              )}
-
-              <form onSubmit={handleSubmit} noValidate>
-                <div className="row g-3">
-                  {fields.map((field) => (
-                    <div key={field.name} className={field.col}>
-                      <label htmlFor={field.name} className="form-label fw-medium">
-                        {field.label}
-                      </label>
-                      <input
-                        id={field.name}
-                        name={field.name}
-                        type={field.type}
-                        maxLength={field.maxLength}
-                        className="form-control"
-                        value={form[field.name]}
-                        onChange={handleChange}
-                        disabled={!isEditing}
-                        readOnly={!isEditing}
-                      />
-                    </div>
-                  ))}
-
-                  <div className="col-md-6">
-                    <label className="form-label fw-medium">Email Address</label>
-                    <input
-                      type="email"
-                      className="form-control"
-                      value={profile.email}
-                      disabled
-                      readOnly
-                    />
-                    <div className="form-text">
-                      Email cannot be changed as it is used to sign in.
-                    </div>
-                  </div>
-                </div>
-
-                {isEditing && (
-                  <div className="d-flex gap-2 mt-4">
-                    <button type="submit" className="btn btn-agri" disabled={isSaving}>
-                      {isSaving ? (
-                        <>
-                          <span className="spinner-border spinner-border-sm me-2" />
-                          Saving...
-                        </>
-                      ) : (
-                        'Save Changes'
-                      )}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline-secondary"
-                      onClick={handleCancel}
-                      disabled={isSaving}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                )}
-              </form>
-            </div>
-          </div>
-        </div>
+        <AccountSecurity />
       </div>
     </div>
   );

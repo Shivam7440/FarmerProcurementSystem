@@ -1,344 +1,270 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
+import { Building2, Plus, UserCog } from 'lucide-react';
 
+import Button from '../../components/common/Button';
+import Card from '../../components/common/Card';
 import EmptyState from '../../components/common/EmptyState';
-import ErrorMessage from '../../components/common/ErrorMessage';
-import Loader from '../../components/common/Loader';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
 import Modal from '../../components/common/Modal';
 import PageHeader from '../../components/common/PageHeader';
+import Pagination from '../../components/common/Pagination';
+import { SkeletonTableRows } from '../../components/common/Skeleton';
+import StatusBadge from '../../components/common/StatusBadge';
+import Table from '../../components/common/Table';
 import { useToast } from '../../context/ToastContext';
 import { usePageTitle } from '../../hooks/usePageTitle';
 import { adminService } from '../../services/adminService';
 import { getErrorMessage } from '../../services/api';
-import { formatDate } from '../../utils/formatters';
+import { centreService } from '../../services/centreService';
 
-const EMPTY_FORM = {
-  full_name: '',
-  phone: '',
-  email: '',
-  password: '',
-  role: 'STAFF',
-};
-
-/**
- * Admin screen for creating STAFF and ADMIN accounts.
- *
- * These roles cannot self-register (Step 3's deliberate design — see
- * accounts/services.py's create_privileged_user docstring), so this is
- * the only way new staff or admin accounts come into existence outside
- * of the seed_users management command.
- */
 const StaffAccounts = () => {
   usePageTitle('Staff Accounts');
-
   const toast = useToast();
 
-  const [staffUsers, setStaffUsers] = useState([]);
+  const [centres, setCentres] = useState([]);
+  const [page, setPage] = useState(1);
+  const [data, setData] = useState({ count: 0, results: [] });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [formError, setFormError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [selectedCentres, setSelectedCentres] = useState([]);
+  const [assignTarget, setAssignTarget] = useState(null);
+  const [assignCentres, setAssignCentres] = useState([]);
+  const [isAssigning, setIsAssigning] = useState(false);
 
-  const loadStaffUsers = useCallback(async () => {
+  const {
+    register,
+    handleSubmit,
+    reset,
+    formState: { errors, isSubmitting },
+  } = useForm({
+    defaultValues: { full_name: '', email: '', phone: '', password: '' },
+  });
+
+  useEffect(() => {
+    centreService.listActive().then(setCentres).catch(() => {});
+  }, []);
+
+  const loadStaff = useCallback(async (targetPage = page) => {
     setIsLoading(true);
     setError('');
-
     try {
-      // Fetch STAFF and ADMIN separately then merge, since the listing
-      // endpoint filters by a single role at a time.
-      const [staffResult, adminResult] = await Promise.all([
-        adminService.listUsers({ role: 'STAFF', pageSize: 100 }),
-        adminService.listUsers({ role: 'ADMIN', pageSize: 100 }),
-      ]);
-
-      const merged = [...staffResult.users, ...adminResult.users].sort(
-        (a, b) => new Date(b.created_at) - new Date(a.created_at),
-      );
-
-      setStaffUsers(merged);
-    } catch (fetchError) {
-      setError(getErrorMessage(fetchError));
+      const res = await adminService.listUsers({ role: 'STAFF', page: targetPage, pageSize: 15 });
+      setData(res);
+    } catch (err) {
+      setError(getErrorMessage(err));
     } finally {
       setIsLoading(false);
     }
-  }, []);
+  }, [page]);
 
   useEffect(() => {
-    loadStaffUsers();
-  }, [loadStaffUsers]);
+    loadStaff(page);
+  }, [loadStaff, page]);
 
-  const handleChange = (event) => {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
+  const toggleCentreSelection = (list, setList, id) => {
+    setList(list.includes(id) ? list.filter((x) => x !== id) : [...list, id]);
   };
 
-  const validate = () => {
-    if (form.full_name.trim().length < 3) {
-      return 'Please enter a valid full name.';
-    }
-
-    if (!/^[6-9]\d{9}$/.test(form.phone.trim())) {
-      return 'Please enter a valid 10-digit phone number.';
-    }
-
-    if (!/^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(form.email.trim())) {
-      return 'Please enter a valid email.';
-    }
-
-    if (form.password.length < 6) {
-      return 'Password must be at least 6 characters.';
-    }
-
-    return '';
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-
-    const validationError = validate();
-
-    if (validationError) {
-      setFormError(validationError);
-      return;
-    }
-
-    setFormError('');
-    setIsSubmitting(true);
-
+  const handleCreateStaff = async (values) => {
     try {
-      await adminService.createStaff(form);
+      await adminService.createStaff({
+        ...values,
+        role: 'STAFF',
+        centre_ids: selectedCentres,
+      });
+      toast.success('Staff account created and centres assigned.');
+      setCreateOpen(false);
+      setSelectedCentres([]);
+      reset();
+      loadStaff(1);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    }
+  };
 
-      toast.success(
-        `${form.role === 'ADMIN' ? 'Admin' : 'Staff'} account created successfully.`,
-      );
-
-      setIsFormOpen(false);
-      setForm(EMPTY_FORM);
-      loadStaffUsers();
-    } catch (submitError) {
-      setFormError(getErrorMessage(submitError));
+  const handleSaveAssign = async () => {
+    if (!assignTarget) return;
+    setIsAssigning(true);
+    try {
+      await adminService.assignStaffCentres(assignTarget.id, assignCentres);
+      toast.success(`Updated assigned centres for ${assignTarget.full_name}.`);
+      setAssignTarget(null);
+      loadStaff(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     } finally {
-      setIsSubmitting(false);
+      setIsAssigning(false);
     }
   };
 
   return (
-    <div>
-      <PageHeader
-        title="Staff Accounts"
-        subtitle="Create and view staff and admin accounts"
-      >
-        <button
-          className="btn btn-agri"
-          onClick={() => setIsFormOpen(true)}
-        >
-          + Create Account
-        </button>
+    <div className="space-y-6">
+      <PageHeader title="Staff Accounts" subtitle="Create procurement staff accounts and assign them to centres">
+        <Button onClick={() => setCreateOpen(true)}>
+          <Plus className="h-4 w-4" />
+          Create Staff Account
+        </Button>
       </PageHeader>
 
-      <div className="card border-0 shadow-sm">
-        <div className="card-body">
-          {error && (
-            <ErrorMessage
-              message={error}
-              onRetry={loadStaffUsers}
-            />
-          )}
+      {error && <ErrorState message={error} onRetry={() => loadStaff(page)} />}
 
-          {isLoading ? (
-            <Loader
-              message="Loading staff accounts..."
-              fullPage={false}
-            />
-          ) : staffUsers.length === 0 ? (
-            <EmptyState
-              icon="🧑‍💼"
-              title="No staff accounts yet"
-              message="Create the first staff account to get started."
-              actionLabel="+ Create Account"
-              onAction={() => setIsFormOpen(true)}
-            />
-          ) : (
-            <div className="table-responsive">
-              <table className="table app-table align-middle">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Email</th>
-                    <th>Phone</th>
-                    <th>Role</th>
-                    <th>Status</th>
-                    <th>Created</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {staffUsers.map((staffUser) => (
-                    <tr key={staffUser.id}>
-                      <td className="fw-medium">
-                        {staffUser.full_name}
-                      </td>
-
-                      <td className="text-muted small">
-                        {staffUser.email}
-                      </td>
-
-                      <td>{staffUser.phone}</td>
-
-                      <td>
-                        <span
-                          className={`badge ${
-                            staffUser.role === 'ADMIN'
-                              ? 'bg-dark'
-                              : 'bg-agri'
-                          }`}
-                        >
-                          {staffUser.role}
-                        </span>
-                      </td>
-
-                      <td>
-                        <span
-                          className={`badge ${
-                            staffUser.is_active
-                              ? 'bg-success'
-                              : 'bg-secondary'
-                          }`}
-                        >
-                          {staffUser.is_active
-                            ? 'Active'
-                            : 'Inactive'}
-                        </span>
-                      </td>
-
-                      <td className="small">
-                        {formatDate(staffUser.created_at)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      </div>
-
-      <Modal
-        title="Create Staff / Admin Account"
-        isOpen={isFormOpen}
-        onClose={() => setIsFormOpen(false)}
-      >
-        <form onSubmit={handleSubmit} noValidate>
-          {formError && (
-            <div className="alert alert-danger py-2">
-              {formError}
-            </div>
-          )}
-
-          <div className="mb-3">
-            <label className="form-label fw-medium">
-              Full Name *
-            </label>
-
-            <input
-              name="full_name"
-              type="text"
-              className="form-control"
-              value={form.full_name}
-              onChange={handleChange}
-            />
+      <Card>
+        {isLoading ? (
+          <Table columns={[{ label: 'Staff' }, { label: 'Assigned Centres' }, { label: 'Status' }, { label: 'Actions' }]}>
+            <SkeletonTableRows rows={4} cols={4} />
+          </Table>
+        ) : data.results.length === 0 ? (
+          <div className="p-6">
+            <EmptyState icon={UserCog} title="No staff accounts" message="Create your first procurement staff account." />
           </div>
-
-          <div className="row g-3 mb-3">
-            <div className="col-md-6">
-              <label className="form-label fw-medium">
-                Phone Number *
-              </label>
-
-              <input
-                name="phone"
-                type="tel"
-                maxLength={10}
-                className="form-control"
-                value={form.phone}
-                onChange={handleChange}
-              />
-            </div>
-
-            <div className="col-md-6">
-              <label className="form-label fw-medium">
-                Role *
-              </label>
-
-              <select
-                name="role"
-                className="form-select"
-                value={form.role}
-                onChange={handleChange}
-              >
-                <option value="STAFF">Staff</option>
-                <option value="ADMIN">Admin</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="mb-3">
-            <label className="form-label fw-medium">
-              Email Address *
-            </label>
-
-            <input
-              name="email"
-              type="email"
-              className="form-control"
-              value={form.email}
-              onChange={handleChange}
-            />
-          </div>
-
-          <div className="mb-3">
-            <label className="form-label fw-medium">
-              Temporary Password *
-            </label>
-
-            <input
-              name="password"
-              type="text"
-              className="form-control"
-              value={form.password}
-              onChange={handleChange}
-              placeholder="At least 6 characters"
-            />
-
-            <div className="form-text">
-              Share this password with the new account holder securely;
-              they can change it later.
-            </div>
-          </div>
-
-          <div className="d-flex justify-content-end gap-2 mt-4">
-            <button
-              type="button"
-              className="btn btn-outline-secondary"
-              onClick={() => setIsFormOpen(false)}
-              disabled={isSubmitting}
+        ) : (
+          <>
+            <Table
+              columns={[
+                { label: 'Staff Member' },
+                { label: 'Assigned Centres' },
+                { label: 'Status' },
+                { label: 'Actions' },
+              ]}
             >
+              {data.results.map((s) => (
+                <tr key={s.id} className="hover:bg-cream/40">
+                  <td className="px-4 py-3.5 text-sm">
+                    <div className="font-semibold text-ink">{s.full_name}</div>
+                    <div className="text-muted">
+                      {s.email} • {s.phone}
+                    </div>
+                  </td>
+                  <td className="px-4 py-3.5 text-sm">
+                    {s.assigned_centres?.length ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {s.assigned_centres.map((c) => (
+                          <span key={c.id} className="rounded-lg bg-cream px-2.5 py-1 text-xs font-semibold text-forest">
+                            {c.name} ({c.code})
+                          </span>
+                        ))}
+                      </div>
+                    ) : (
+                      <span className="text-xs font-medium text-amber-800">Unassigned</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <StatusBadge status={s.is_active ? 'active' : 'inactive'} />
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => {
+                        setAssignTarget(s);
+                        setAssignCentres((s.assigned_centres || []).map((c) => c.id));
+                      }}
+                    >
+                      <Building2 className="h-3.5 w-3.5" />
+                      Assign Centres
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+            <Pagination page={page} pageSize={15} count={data.count} onPageChange={setPage} />
+          </>
+        )}
+      </Card>
+
+      <Modal isOpen={createOpen} onClose={() => setCreateOpen(false)} title="Create Staff Account">
+        <form onSubmit={handleSubmit(handleCreateStaff)} className="space-y-4" noValidate>
+          <Input
+            label="Full Name"
+            error={errors.full_name?.message}
+            {...register('full_name', { required: 'Full name is required.' })}
+          />
+          <Input
+            type="email"
+            label="Email"
+            error={errors.email?.message}
+            {...register('email', { required: 'Email is required.' })}
+          />
+          <Input
+            label="Phone"
+            error={errors.phone?.message}
+            {...register('phone', {
+              required: 'Phone is required.',
+              pattern: { value: /^\d{10,15}$/, message: '10–15 digits required.' },
+            })}
+          />
+          <Input
+            type="password"
+            label="Password"
+            error={errors.password?.message}
+            {...register('password', {
+              required: 'Password is required.',
+              minLength: { value: 6, message: 'At least 6 characters.' },
+            })}
+          />
+          <div>
+            <div className="mb-2 text-sm font-semibold text-ink">Assign Centres</div>
+            <div className="space-y-2 rounded-xl border border-border bg-cream/40 p-3">
+              {centres.map((c) => (
+                <label key={c.id} className="flex items-center gap-2.5 text-sm cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={selectedCentres.includes(c.id)}
+                    onChange={() => toggleCentreSelection(selectedCentres, setSelectedCentres, c.id)}
+                    className="h-4 w-4 accent-forest"
+                  />
+                  <span>
+                    {c.name} ({c.code})
+                  </span>
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button variant="secondary" onClick={() => setCreateOpen(false)}>
               Cancel
-            </button>
-
-            <button
-              type="submit"
-              className="btn btn-agri"
-              disabled={isSubmitting}
-            >
-              {isSubmitting
-                ? 'Creating...'
-                : 'Create Account'}
-            </button>
+            </Button>
+            <Button type="submit" isLoading={isSubmitting}>
+              Create Staff
+            </Button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        isOpen={Boolean(assignTarget)}
+        onClose={() => setAssignTarget(null)}
+        title={`Assign Centres — ${assignTarget?.full_name || ''}`}
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setAssignTarget(null)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSaveAssign} isLoading={isAssigning}>
+              Save Assignment
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-2 rounded-xl border border-border bg-cream/40 p-3">
+          {centres.map((c) => (
+            <label key={c.id} className="flex items-center gap-2.5 text-sm cursor-pointer">
+              <input
+                type="checkbox"
+                checked={assignCentres.includes(c.id)}
+                onChange={() => toggleCentreSelection(assignCentres, setAssignCentres, c.id)}
+                className="h-4 w-4 accent-forest"
+              />
+              <span>
+                {c.name} ({c.code})
+              </span>
+            </label>
+          ))}
+        </div>
       </Modal>
     </div>
   );

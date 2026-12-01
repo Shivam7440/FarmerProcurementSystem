@@ -1,226 +1,179 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { useForm } from 'react-hook-form';
+
+import Button from '../common/Button';
+import Input from '../common/Input';
+import Select from '../common/Select';
+import { cropPriceService } from '../../services/cropPriceService';
+import { CROP_OPTIONS } from '../../utils/constants';
 import { formatCurrency } from '../../utils/formatters';
-import { useUnsavedChangesWarning } from '../../hooks/useUnsavedChangesWarning';
 
-const EMPTY_FORM = {
-  crop_name: '',
-  quantity: '',
-  unit: 'kg',
-  price_per_unit: '',
-  quality_notes: '',
-};
+const ProcurementForm = ({
+  booking,
+  isWalkIn = false,
+  centres = [],
+  farmers = [],
+  onSubmit,
+  onCancel,
+  isSubmitting,
+}) => {
+  const [currentPrices, setCurrentPrices] = useState([]);
 
-const UNITS = [
-  { value: 'kg', label: 'Kilograms (kg)' },
-  { value: 'quintal', label: 'Quintal' },
-  { value: 'tonne', label: 'Tonne' },
-];
+  const {
+    register,
+    handleSubmit,
+    watch,
+    setValue,
+    formState: { errors },
+  } = useForm({
+    defaultValues: {
+      crop_name: 'Wheat',
+      quantity: '',
+      unit: 'Quintal',
+      price_per_unit: '',
+      quality_notes: '',
+      centre_id: centres[0]?.id ? String(centres[0].id) : '',
+      farmer_id: farmers[0]?.id ? String(farmers[0].id) : '',
+    },
+  });
 
-/**
- * Procurement recording form, rendered for a specific CALLED/PROCESSING
- * booking (staff use this right after calling a farmer to the counter).
- *
- * The live total shown here is a CLIENT-SIDE PREVIEW ONLY, purely for
- * staff convenience while entering figures. It is never sent to the
- * server — the backend recalculates total_amount independently from
- * quantity and price_per_unit, per the spec's requirement that totals
- * must never be trusted from the frontend.
- */
-const ProcurementForm = ({ booking, onSubmit, onCancel }) => {
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  useEffect(() => {
+    cropPriceService
+      .getCurrent()
+      .then((prices) => {
+        setCurrentPrices(prices || []);
+      })
+      .catch(() => {});
+  }, []);
 
-  const hasStartedFilling =
-    form.crop_name.trim() !== '' ||
-    form.quantity.trim() !== '' ||
-    form.price_per_unit.trim() !== '' ||
-    form.quality_notes.trim() !== '' ||
-    form.unit !== EMPTY_FORM.unit;
+  const selectedCrop = watch('crop_name');
+  const quantity = watch('quantity');
+  const pricePerUnit = watch('price_per_unit');
 
-  useUnsavedChangesWarning(hasStartedFilling && !isSubmitting);
+  const refPrice = currentPrices.find((p) => p.crop_name.toLowerCase() === selectedCrop?.toLowerCase());
 
-  const handleChange = (event) => {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
-  };
-
-  const previewTotal =
-    Number(form.quantity) > 0 && Number(form.price_per_unit) > 0
-      ? Number(form.quantity) * Number(form.price_per_unit)
-      : 0;
-
-  const validate = () => {
-    if (form.crop_name.trim().length < 2) return 'Please enter a valid crop name.';
-    if (!form.quantity || Number(form.quantity) <= 0)
-      return 'Quantity must be a number greater than zero.';
-    if (!form.price_per_unit || Number(form.price_per_unit) <= 0)
-      return 'Price per unit must be a number greater than zero.';
-    return '';
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-
-    const validationError = validate();
-    if (validationError) {
-      setError(validationError);
-      return;
+  useEffect(() => {
+    if (refPrice && !pricePerUnit) {
+      setValue('price_per_unit', refPrice.price_per_unit);
     }
+  }, [refPrice, pricePerUnit, setValue]);
 
-    setError('');
-    setIsSubmitting(true);
-
-    try {
-      await onSubmit({
-        booking_id: booking.booking_id,
-        crop_name: form.crop_name,
-        quantity: Number(form.quantity),
-        unit: form.unit,
-        price_per_unit: Number(form.price_per_unit),
-        quality_notes: form.quality_notes,
-      });
-    } catch (submitError) {
-      setError(submitError.message || 'Something went wrong.');
-    } finally {
-      setIsSubmitting(false);
+  const handleCropChange = (e) => {
+    const crop = e.target.value;
+    setValue('crop_name', crop);
+    const match = currentPrices.find((p) => p.crop_name.toLowerCase() === crop.toLowerCase());
+    if (match) {
+      setValue('price_per_unit', match.price_per_unit);
     }
   };
+
+  const qtyNum = Number(quantity || 0);
+  const priceNum = Number(pricePerUnit || 0);
+  const previewTotal = qtyNum > 0 && priceNum > 0 ? qtyNum * priceNum : 0;
 
   return (
-    <form onSubmit={handleSubmit} noValidate>
-      {error && <div className="alert alert-danger py-2">{error}</div>}
-
-      <div className="bg-agri-light rounded p-3 mb-3 small">
-        <div className="d-flex justify-content-between">
-          <span className="text-muted">Farmer</span>
-          <span className="fw-medium">{booking.farmer_name}</span>
+    <form
+      onSubmit={handleSubmit((vals) => {
+        const payload = {
+          crop_name: vals.crop_name,
+          quantity: vals.quantity,
+          unit: vals.unit,
+          price_per_unit: vals.price_per_unit || undefined,
+          quality_notes: vals.quality_notes,
+        };
+        if (isWalkIn) {
+          payload.is_walk_in = true;
+          payload.centre_id = Number(vals.centre_id);
+          payload.farmer_id = Number(vals.farmer_id);
+        } else {
+          payload.booking_id = booking.booking_id;
+        }
+        return onSubmit(payload);
+      })}
+      className="space-y-4"
+      noValidate
+    >
+      {booking && (
+        <div className="rounded-2xl border border-border bg-cream/70 p-3.5 text-sm">
+          <div className="font-bold text-ink">{booking.farmer_name}</div>
+          <div className="font-mono text-xs font-semibold text-forest">Token: {booking.token_number}</div>
         </div>
-        <div className="d-flex justify-content-between">
-          <span className="text-muted">Token</span>
-          <span className="fw-medium">#{booking.token_number}</span>
-        </div>
-      </div>
+      )}
 
-      <div className="mb-3">
-        <label htmlFor="crop_name" className="form-label fw-medium">
-          Crop Name *
-        </label>
-        <input
-          id="crop_name"
-          name="crop_name"
-          type="text"
-          className="form-control"
-          placeholder="e.g. Wheat, Rice, Maize"
-          value={form.crop_name}
-          onChange={handleChange}
+      {isWalkIn && (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <Select
+            label="Centre"
+            options={centres.map((c) => ({ value: String(c.id), label: `${c.name} (${c.code})` }))}
+            error={errors.centre_id?.message}
+            {...register('centre_id', { required: 'Centre is required.' })}
+          />
+          <Select
+            label="Farmer"
+            options={farmers.map((f) => ({ value: String(f.id), label: `${f.full_name} (${f.phone})` }))}
+            error={errors.farmer_id?.message}
+            {...register('farmer_id', { required: 'Farmer is required.' })}
+          />
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Select
+          label="Crop"
+          options={CROP_OPTIONS.map((c) => ({ value: c, label: c }))}
+          value={selectedCrop}
+          onChange={handleCropChange}
+        />
+        <Input
+          label="Unit"
+          error={errors.unit?.message}
+          {...register('unit', { required: 'Unit is required.' })}
         />
       </div>
 
-      <div className="row g-3">
-        <div className="col-md-5">
-          <label htmlFor="quantity" className="form-label fw-medium">
-            Quantity *
-          </label>
-          <input
-            id="quantity"
-            name="quantity"
-            type="number"
-            min="0"
-            step="0.01"
-            className="form-control"
-            placeholder="e.g. 120"
-            value={form.quantity}
-            onChange={handleChange}
-          />
-        </div>
-
-        <div className="col-md-3">
-          <label htmlFor="unit" className="form-label fw-medium">
-            Unit *
-          </label>
-          <select
-            id="unit"
-            name="unit"
-            className="form-select"
-            value={form.unit}
-            onChange={handleChange}
-          >
-            {UNITS.map((unit) => (
-              <option key={unit.value} value={unit.value}>
-                {unit.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="col-md-4">
-          <label htmlFor="price_per_unit" className="form-label fw-medium">
-            Price / Unit (₹) *
-          </label>
-          <input
-            id="price_per_unit"
-            name="price_per_unit"
-            type="number"
-            min="0"
-            step="0.01"
-            className="form-control"
-            placeholder="e.g. 24"
-            value={form.price_per_unit}
-            onChange={handleChange}
-          />
-        </div>
-      </div>
-
-      <div className="mb-3 mt-3">
-        <label htmlFor="quality_notes" className="form-label fw-medium">
-          Quality Notes{' '}
-          <span className="text-muted fw-normal">(optional)</span>
-        </label>
-        <textarea
-          id="quality_notes"
-          name="quality_notes"
-          className="form-control"
-          rows={2}
-          placeholder="e.g. Grade A, minimal moisture"
-          value={form.quality_notes}
-          onChange={handleChange}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Input
+          type="number"
+          step="0.01"
+          label="Quantity"
+          placeholder="e.g. 15.50"
+          error={errors.quantity?.message}
+          {...register('quantity', {
+            required: 'Quantity is required.',
+            min: { value: 0.01, message: 'Must be greater than 0.' },
+          })}
+        />
+        <Input
+          type="number"
+          step="0.01"
+          label="Price per Unit (INR)"
+          helperText={refPrice ? `Reference MSP: ${formatCurrency(refPrice.price_per_unit)}/${refPrice.unit}` : 'Enter rate per unit'}
+          error={errors.price_per_unit?.message}
+          {...register('price_per_unit', {
+            required: 'Rate is required.',
+            min: { value: 1, message: 'Rate must be positive.' },
+          })}
         />
       </div>
 
-      <div className="bg-agri-light rounded p-3 mb-3 d-flex justify-content-between align-items-center">
-        <span className="text-muted small">
-          Estimated Total (calculated on save)
-        </span>
-        <span className="fw-bold fs-5 text-agri">
-          {formatCurrency(previewTotal)}
-        </span>
+      <Input
+        label="Quality / Moisture Notes (optional)"
+        placeholder="Grade A, moisture 11.5%"
+        {...register('quality_notes')}
+      />
+
+      <div className="flex items-center justify-between rounded-2xl bg-forest px-4 py-3 text-white">
+        <span className="text-sm text-white/80">Estimated Total (server verifies)</span>
+        <span className="text-lg font-bold text-lime">{formatCurrency(previewTotal)}</span>
       </div>
 
-      <div className="d-flex justify-content-end gap-2">
-        <button
-          type="button"
-          className="btn btn-outline-secondary"
-          onClick={onCancel}
-          disabled={isSubmitting}
-        >
+      <div className="flex justify-end gap-2 pt-2">
+        <Button variant="secondary" onClick={onCancel} disabled={isSubmitting}>
           Cancel
-        </button>
-
-        <button
-          type="submit"
-          className="btn btn-agri"
-          disabled={isSubmitting}
-        >
-          {isSubmitting ? (
-            <>
-              <span className="spinner-border spinner-border-sm me-2" />
-              Saving...
-            </>
-          ) : (
-            'Record Procurement'
-          )}
-        </button>
+        </Button>
+        <Button type="submit" isLoading={isSubmitting}>
+          Record Procurement
+        </Button>
       </div>
     </form>
   );

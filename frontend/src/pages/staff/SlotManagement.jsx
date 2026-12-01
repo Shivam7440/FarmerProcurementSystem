@@ -1,446 +1,277 @@
 import { useCallback, useEffect, useState } from 'react';
+import { CalendarClock, Edit2, Plus, Trash2 } from 'lucide-react';
 
+import Button from '../../components/common/Button';
+import Card, { CardBody } from '../../components/common/Card';
 import ConfirmDialog from '../../components/common/ConfirmDialog';
 import EmptyState from '../../components/common/EmptyState';
-import ErrorMessage from '../../components/common/ErrorMessage';
+import ErrorState from '../../components/common/ErrorState';
+import Input from '../../components/common/Input';
 import Modal from '../../components/common/Modal';
 import PageHeader from '../../components/common/PageHeader';
-import { usePageTitle } from '../../hooks/usePageTitle';
+import Pagination from '../../components/common/Pagination';
+import Select from '../../components/common/Select';
 import { SkeletonTableRows } from '../../components/common/Skeleton';
 import StatusBadge from '../../components/common/StatusBadge';
+import Table from '../../components/common/Table';
 import ToggleSwitch from '../../components/common/ToggleSwitch';
-import SlotAvailability from '../../components/slots/SlotAvailability';
 import SlotForm from '../../components/slots/SlotForm';
 import { useToast } from '../../context/ToastContext';
+import { useAuth } from '../../hooks/useAuth';
+import { usePageTitle } from '../../hooks/usePageTitle';
 import { getErrorMessage } from '../../services/api';
 import { centreService } from '../../services/centreService';
 import { slotService } from '../../services/slotService';
-import { formatDate } from '../../utils/formatters';
+import { ROLES } from '../../utils/constants';
+import { formatDate, formatTime } from '../../utils/formatters';
 
-/**
- * Staff/Admin slot management screen.
- *
- * Structurally similar to CentreManagement (Step 5) — same CRUD-table
- * pattern — with the addition of a centre filter and date-range filter,
- * and the availability bar in place of a plain field.
- */
 const SlotManagement = () => {
-  usePageTitle('Procurement Slots');
+  usePageTitle('Slot Management');
   const toast = useToast();
+  const { user, role } = useAuth();
 
   const [centres, setCentres] = useState([]);
-  const [slots, setSlots] = useState([]);
-  const [pagination, setPagination] = useState({
-    page: 1,
-    total_pages: 1,
-    total: 0,
-  });
+  const [centreFilter, setCentreFilter] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
+  const [page, setPage] = useState(1);
+
+  const [data, setData] = useState({ count: 0, results: [] });
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const [centreFilter, setCentreFilter] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
-  const [statusFilter, setStatusFilter] = useState('all');
-
-  const [isFormOpen, setIsFormOpen] = useState(false);
-  const [editingSlot, setEditingSlot] = useState(null);
-
-  const [pendingDelete, setPendingDelete] = useState(null);
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState(null);
   const [isDeleting, setIsDeleting] = useState(false);
-  const [togglingId, setTogglingId] = useState(null);
 
   useEffect(() => {
-    centreService.listActive().then(setCentres);
-  }, []);
-
-  const loadSlots = useCallback(
-    async (page = 1) => {
-      setIsLoading(true);
-      setError('');
-
-      try {
-        const result = await slotService.list({
-          centreId: centreFilter || undefined,
-          dateFrom: dateFrom || undefined,
-          dateTo: dateTo || undefined,
-          status:
-            statusFilter === 'all'
-              ? undefined
-              : statusFilter.toUpperCase(),
-          page,
-          pageSize: 10,
-        });
-
-        setSlots(result.slots);
-        setPagination(result.pagination);
-      } catch (fetchError) {
-        setError(getErrorMessage(fetchError));
-      } finally {
-        setIsLoading(false);
-      }
-    },
-    [centreFilter, dateFrom, dateTo, statusFilter],
-  );
-
-  useEffect(() => {
-    loadSlots(1);
-  }, [loadSlots]);
-
-  const openCreateForm = () => {
-    setEditingSlot(null);
-    setIsFormOpen(true);
-  };
-
-  const openEditForm = (slot) => {
-    setEditingSlot(slot);
-    setIsFormOpen(true);
-  };
-
-  const handleFormSubmit = async (payload) => {
-    if (editingSlot) {
-      await slotService.update(editingSlot.id, payload);
-      toast.success('Slot updated successfully.');
+    if (role === ROLES.STAFF && user?.assigned_centres?.length) {
+      setCentres(user.assigned_centres);
     } else {
-      await slotService.create(payload);
-      toast.success('Slot created successfully.');
+      centreService.listActive().then(setCentres).catch(() => {});
     }
+  }, [role, user]);
 
-    setIsFormOpen(false);
-    setEditingSlot(null);
-    loadSlots(pagination.page);
+  const loadSlots = useCallback(async (targetPage = page) => {
+    setIsLoading(true);
+    setError('');
+    try {
+      const res = await slotService.list({
+        centreId: centreFilter || undefined,
+        dateFrom: dateFrom || undefined,
+        status: statusFilter || undefined,
+        page: targetPage,
+        pageSize: 15,
+      });
+      setData(res);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [centreFilter, dateFrom, statusFilter, page]);
+
+  useEffect(() => {
+    loadSlots(page);
+  }, [loadSlots, page]);
+
+  const handleSave = async (payload) => {
+    setIsSaving(true);
+    try {
+      if (editing) {
+        await slotService.update(editing.id, payload);
+        toast.success('Slot updated.');
+      } else {
+        await slotService.create(payload);
+        toast.success('Slot created.');
+      }
+      setModalOpen(false);
+      setEditing(null);
+      loadSlots(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleToggleStatus = async (slot, nextValue) => {
-    setTogglingId(slot.id);
-
+  const handleToggle = async (slot, isActive) => {
     try {
-      await slotService.setStatus(slot.id, nextValue);
-
-      toast.success(
-        `Slot ${nextValue ? 'activated' : 'deactivated'}.`,
-      );
-
-      setSlots((current) =>
-        current.map((item) =>
-          item.id === slot.id
-            ? { ...item, is_active: nextValue }
-            : item,
-        ),
-      );
-    } catch (toggleError) {
-      toast.error(getErrorMessage(toggleError));
-    } finally {
-      setTogglingId(null);
+      await slotService.setStatus(slot.id, isActive);
+      toast.success(`Slot ${isActive ? 'activated' : 'deactivated'}.`);
+      loadSlots(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     }
   };
 
   const handleDelete = async () => {
-    if (!pendingDelete) return;
-
+    if (!deleteTarget) return;
     setIsDeleting(true);
-
     try {
-      await slotService.remove(pendingDelete.id);
-
+      await slotService.remove(deleteTarget.id);
       toast.success('Slot deleted.');
-
-      setPendingDelete(null);
-      loadSlots(pagination.page);
-    } catch (deleteError) {
-      toast.error(getErrorMessage(deleteError));
-      setPendingDelete(null);
+      setDeleteTarget(null);
+      loadSlots(page);
+    } catch (err) {
+      toast.error(getErrorMessage(err));
     } finally {
       setIsDeleting(false);
     }
   };
 
   return (
-    <div>
-      <PageHeader
-        title="Procurement Slots"
-        subtitle={`${pagination.total} slot(s) scheduled`}
-      >
-        <button
-          className="btn btn-agri"
-          onClick={openCreateForm}
-          disabled={centres.length === 0}
+    <div className="space-y-6">
+      <PageHeader title="Slot Management" subtitle="Create non-overlapping booking windows and monitor capacity">
+        <Button
+          onClick={() => {
+            setEditing(null);
+            setModalOpen(true);
+          }}
         >
-          + Add Slot
-        </button>
+          <Plus className="h-4 w-4" />
+          New Slot
+        </Button>
       </PageHeader>
 
-      {centres.length === 0 && (
-        <div className="alert alert-warning">
-          You need at least one active procurement centre before you
-          can create slots.{' '}
-          <a href="/staff/centres">
-            Add a centre first.
-          </a>
-        </div>
-      )}
+      <Card>
+        <CardBody className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <Select
+            label="Centre"
+            placeholder="All assigned centres"
+            value={centreFilter}
+            onChange={(e) => {
+              setCentreFilter(e.target.value);
+              setPage(1);
+            }}
+            options={centres.map((c) => ({ value: String(c.id), label: `${c.name} (${c.code})` }))}
+          />
+          <Input
+            type="date"
+            label="From Date"
+            value={dateFrom}
+            onChange={(e) => {
+              setDateFrom(e.target.value);
+              setPage(1);
+            }}
+          />
+          <Select
+            label="Status"
+            placeholder="All statuses"
+            value={statusFilter}
+            onChange={(e) => {
+              setStatusFilter(e.target.value);
+              setPage(1);
+            }}
+            options={[
+              { value: 'ACTIVE', label: 'Active' },
+              { value: 'INACTIVE', label: 'Inactive' },
+              { value: 'FULL', label: 'Full' },
+            ]}
+          />
+        </CardBody>
+      </Card>
 
-      <div className="card border-0 shadow-sm">
-        <div className="card-body">
-          {/* Filters */}
-          <div className="row g-3 mb-3">
-            <div className="col-12 col-md-3">
-              <select
-                className="form-select"
-                value={centreFilter}
-                onChange={(event) =>
-                  setCentreFilter(event.target.value)
-                }
-              >
-                <option value="">All Centres</option>
+      {error && <ErrorState message={error} onRetry={() => loadSlots(page)} />}
 
-                {centres.map((centre) => (
-                  <option
-                    key={centre.id}
-                    value={centre.id}
-                  >
-                    {centre.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="col-6 col-md-3">
-              <input
-                type="date"
-                className="form-control"
-                value={dateFrom}
-                onChange={(event) =>
-                  setDateFrom(event.target.value)
-                }
-                placeholder="From date"
-              />
-            </div>
-
-            <div className="col-6 col-md-3">
-              <input
-                type="date"
-                className="form-control"
-                value={dateTo}
-                onChange={(event) =>
-                  setDateTo(event.target.value)
-                }
-                placeholder="To date"
-              />
-            </div>
-
-            <div className="col-12 col-md-3">
-              <select
-                className="form-select"
-                value={statusFilter}
-                onChange={(event) =>
-                  setStatusFilter(event.target.value)
-                }
-              >
-                <option value="all">All Statuses</option>
-                <option value="active">Active Only</option>
-                <option value="inactive">Inactive Only</option>
-              </select>
-            </div>
+      <Card>
+        {isLoading ? (
+          <Table columns={[{ label: 'Centre' }, { label: 'Date' }, { label: 'Time' }, { label: 'Booked' }, { label: 'Status' }, { label: '' }]}>
+            <SkeletonTableRows rows={5} cols={6} />
+          </Table>
+        ) : data.results.length === 0 ? (
+          <div className="p-6">
+            <EmptyState icon={CalendarClock} title="No slots found" message="Adjust filters or create a new slot." />
           </div>
-
-          {error && (
-            <ErrorMessage
-              message={error}
-              onRetry={() => loadSlots(1)}
-            />
-          )}
-
-          {isLoading ? (
-            <div className="table-responsive">
-              <table className="table app-table align-middle">
-                <thead>
-                  <tr>
-                    <th>Centre</th>
-                    <th>Date</th>
-                    <th>Time &amp; Availability</th>
-                    <th>Status</th>
-                    <th className="text-end">
-                      Actions
-                    </th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  <SkeletonTableRows
-                    rows={5}
-                    columns={5}
-                  />
-                </tbody>
-              </table>
-            </div>
-          ) : slots.length === 0 ? (
-            <EmptyState
-              icon="📅"
-              title="No slots found"
-              message="Create a slot to let farmers start booking."
-              actionLabel={
-                centres.length > 0
-                  ? '+ Add Slot'
-                  : undefined
-              }
-              onAction={
-                centres.length > 0
-                  ? openCreateForm
-                  : undefined
-              }
-            />
-          ) : (
-            <>
-              <div className="table-responsive">
-                <table className="table app-table align-middle">
-                  <thead>
-                    <tr>
-                      <th>Centre</th>
-                      <th>Date</th>
-                      <th>Time &amp; Availability</th>
-                      <th>Status</th>
-                      <th className="text-end">
-                        Actions
-                      </th>
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {slots.map((slot) => (
-                      <tr key={slot.id}>
-                        <td>
-                          <div className="fw-medium">
-                            {slot.centre_name}
-                          </div>
-
-                          <div className="text-muted small">
-                            {slot.centre_location}
-                          </div>
-                        </td>
-
-                        <td>
-                          {formatDate(slot.date)}
-                        </td>
-
-                        <td style={{ minWidth: 180 }}>
-                          <SlotAvailability
-                            slot={slot}
-                            compact
-                          />
-                        </td>
-
-                        <td>
-                          <div className="d-flex flex-column gap-1">
-                            {slot.is_full && (
-                              <StatusBadge status="FULL" />
-                            )}
-
-                            <ToggleSwitch
-                              checked={slot.is_active}
-                              disabled={
-                                togglingId === slot.id
-                              }
-                              onChange={(next) =>
-                                handleToggleStatus(
-                                  slot,
-                                  next,
-                                )
-                              }
-                              label={
-                                slot.is_active
-                                  ? 'Active'
-                                  : 'Inactive'
-                              }
-                            />
-                          </div>
-                        </td>
-
-                        <td className="text-end">
-                          <button
-                            className="btn btn-sm btn-outline-secondary me-2"
-                            onClick={() =>
-                              openEditForm(slot)
-                            }
-                          >
-                            Edit
-                          </button>
-
-                          <button
-                            className="btn btn-sm btn-outline-danger"
-                            onClick={() =>
-                              setPendingDelete(slot)
-                            }
-                          >
-                            Delete
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-
-              {pagination.total_pages > 1 && (
-                <nav className="d-flex justify-content-center mt-3">
-                  <ul className="pagination mb-0">
-                    {Array.from(
-                      {
-                        length: pagination.total_pages,
-                      },
-                      (_, index) => index + 1,
-                    ).map((pageNumber) => (
-                      <li
-                        key={pageNumber}
-                        className={`page-item ${
-                          pageNumber === pagination.page
-                            ? 'active'
-                            : ''
-                        }`}
+        ) : (
+          <>
+            <Table
+              columns={[
+                { label: 'Centre' },
+                { label: 'Date' },
+                { label: 'Window' },
+                { label: 'Booked / Max' },
+                { label: 'Status' },
+                { label: 'Actions' },
+              ]}
+            >
+              {data.results.map((slot) => (
+                <tr key={slot.id} className="hover:bg-cream/40">
+                  <td className="px-4 py-3.5 font-semibold text-ink">
+                    {slot.centre_name} <span className="font-mono text-xs text-forest">({slot.centre_code})</span>
+                  </td>
+                  <td className="px-4 py-3.5 text-sm text-ink">{formatDate(slot.date)}</td>
+                  <td className="px-4 py-3.5 text-sm text-muted">
+                    {formatTime(slot.start_time)} – {formatTime(slot.end_time)}
+                  </td>
+                  <td className="px-4 py-3.5 text-sm font-bold text-ink">
+                    {slot.booked_count} / {slot.max_farmers}
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <StatusBadge status={slot.is_full ? 'full' : slot.is_active ? 'active' : 'inactive'} />
+                      <ToggleSwitch
+                        checked={slot.is_active}
+                        onChange={(val) => handleToggle(slot, val)}
+                        label="Toggle slot"
+                      />
+                    </div>
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <div className="flex items-center gap-2">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setEditing(slot);
+                          setModalOpen(true);
+                        }}
                       >
-                        <button
-                          className="page-link"
-                          onClick={() =>
-                            loadSlots(pageNumber)
-                          }
-                        >
-                          {pageNumber}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </nav>
-              )}
-            </>
-          )}
-        </div>
-      </div>
+                        <Edit2 className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button size="sm" variant="ghost" onClick={() => setDeleteTarget(slot)}>
+                        <Trash2 className="h-3.5 w-3.5 text-red-700" />
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+            <Pagination page={page} pageSize={15} count={data.count} onPageChange={setPage} />
+          </>
+        )}
+      </Card>
 
       <Modal
-        title={
-          editingSlot
-            ? 'Edit Slot'
-            : 'Add New Slot'
-        }
-        isOpen={isFormOpen}
-        onClose={() => setIsFormOpen(false)}
+        isOpen={modalOpen}
+        onClose={() => {
+          setModalOpen(false);
+          setEditing(null);
+        }}
+        title={editing ? 'Edit Slot' : 'Create Slot'}
       >
         <SlotForm
-          initialValues={editingSlot}
-          onSubmit={handleFormSubmit}
-          onCancel={() => setIsFormOpen(false)}
+          initialData={editing}
+          centres={centres}
+          onSubmit={handleSave}
+          onCancel={() => {
+            setModalOpen(false);
+            setEditing(null);
+          }}
+          isSubmitting={isSaving}
         />
       </Modal>
 
       <ConfirmDialog
-        isOpen={Boolean(pendingDelete)}
-        title="Delete Procurement Slot?"
-        message="Are you sure you want to permanently delete this slot? This cannot be undone. If this slot has bookings, deletion will be blocked."
+        isOpen={Boolean(deleteTarget)}
+        title="Delete Slot"
+        message="Delete this unbooked slot? Slots with existing bookings cannot be deleted."
         confirmLabel="Delete"
-        variant="danger"
-        isProcessing={isDeleting}
+        isConfirming={isDeleting}
         onConfirm={handleDelete}
-        onCancel={() => setPendingDelete(null)}
+        onCancel={() => setDeleteTarget(null)}
       />
     </div>
   );

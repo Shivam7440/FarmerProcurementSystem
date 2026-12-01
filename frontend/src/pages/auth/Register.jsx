@@ -1,284 +1,144 @@
 import { useState } from 'react';
+import { useForm } from 'react-hook-form';
 import { Link, useNavigate } from 'react-router-dom';
+import { Sprout, UserPlus } from 'lucide-react';
+
+import Button from '../../components/common/Button';
+import Input from '../../components/common/Input';
+import { useToast } from '../../context/ToastContext';
 import { useAuth } from '../../hooks/useAuth';
 import { usePageTitle } from '../../hooks/usePageTitle';
-import { useUnsavedChangesWarning } from '../../hooks/useUnsavedChangesWarning';
 import { getErrorMessage } from '../../services/api';
 
-const INITIAL_FORM = {
-  full_name: '',
-  phone: '',
-  email: '',
-  password: '',
-  confirm_password: '',
-  address: '',
-  village: '',
-  district: '',
-  state: '',
-};
-
-/**
- * Farmer self-registration form.
- *
- * Client-side validation here is for fast feedback only — the backend
- * validates everything again, which is what actually protects the data.
- */
 const Register = () => {
-  usePageTitle('Register');
-
-  const { register } = useAuth();
+  usePageTitle('Farmer Registration');
   const navigate = useNavigate();
+  const { register: registerFarmer } = useAuth();
+  const toast = useToast();
+  const [serverError, setServerError] = useState('');
 
-  const [form, setForm] = useState(INITIAL_FORM);
-  const [error, setError] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const {
+    register,
+    handleSubmit,
+    formState: { errors, isSubmitting },
+  } = useForm({
+    defaultValues: {
+      full_name: '',
+      email: '',
+      phone: '',
+      password: '',
+      village: '',
+      district: '',
+      state: 'Punjab',
+      address: '',
+    },
+  });
 
-  const hasStartedFilling = Object.values(form).some(
-    (value) => value.trim() !== ''
-  );
-
-  useUnsavedChangesWarning(hasStartedFilling && !isSubmitting);
-
-  const handleChange = (event) => {
-    const { name, value } = event.target;
-    setForm((previous) => ({ ...previous, [name]: value }));
-  };
-
-  const validate = () => {
-    if (form.full_name.trim().length < 3) return 'Please enter your full name.';
-    if (!/^[6-9]\d{9}$/.test(form.phone.trim()))
-      return 'Please enter a valid 10-digit mobile number.';
-    if (!/^[\w.+-]+@[\w-]+\.[\w.-]+$/.test(form.email.trim()))
-      return 'Please enter a valid email address.';
-    if (form.password.length < 6)
-      return 'Password must be at least 6 characters long.';
-    if (form.password !== form.confirm_password)
-      return 'Passwords do not match.';
-    if (!form.address.trim()) return 'Please enter your address.';
-    if (!form.village.trim()) return 'Please enter your village.';
-    if (!form.district.trim()) return 'Please enter your district.';
-    if (!form.state.trim()) return 'Please enter your state.';
-    return '';
-  };
-
-  const handleSubmit = async (event) => {
-    event.preventDefault();
-
-    const validationError = validate();
-    if (validationError) {
-      setError(validationError);
-      return;
-    }
-
-    setError('');
-    setIsSubmitting(true);
-
+  const onSubmit = async (values) => {
+    setServerError('');
     try {
-      // confirm_password is a UI-only field — it never goes to the server.
-      const { confirm_password: _ignored, ...payload } = form;
-      await register(payload);
+      await registerFarmer(values);
+      toast.success('Registration successful! Welcome aboard.');
       navigate('/dashboard', { replace: true });
-    } catch (submitError) {
-      setError(getErrorMessage(submitError));
-    } finally {
-      setIsSubmitting(false);
+    } catch (error) {
+      setServerError(getErrorMessage(error));
     }
   };
 
   return (
-    <div className="container py-5">
-      <div className="row justify-content-center">
-        <div className="col-lg-8">
-          <div className="card auth-card p-4 p-md-5">
-            <h2 className="h3 fw-bold text-agri mb-1">
-              Farmer Registration
-            </h2>
-            <p className="text-muted mb-4">
-              Create your account to book procurement slots online.
-            </p>
-
-            {error && (
-              <div className="alert alert-danger py-2" role="alert">
-                {error}
-              </div>
-            )}
-
-            <form onSubmit={handleSubmit} noValidate>
-              <div className="row g-3">
-                <div className="col-md-6">
-                  <label htmlFor="full_name" className="form-label fw-medium">
-                    Full Name *
-                  </label>
-                  <input
-                    id="full_name"
-                    name="full_name"
-                    type="text"
-                    className="form-control"
-                    placeholder="Ramesh Kumar"
-                    value={form.full_name}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-6">
-                  <label htmlFor="phone" className="form-label fw-medium">
-                    Phone Number *
-                  </label>
-                  <input
-                    id="phone"
-                    name="phone"
-                    type="tel"
-                    className="form-control"
-                    placeholder="9876543210"
-                    maxLength={10}
-                    value={form.phone}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-12">
-                  <label htmlFor="email" className="form-label fw-medium">
-                    Email Address *
-                  </label>
-                  <input
-                    id="email"
-                    name="email"
-                    type="email"
-                    className="form-control"
-                    placeholder="you@example.com"
-                    value={form.email}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-6">
-                  <label htmlFor="password" className="form-label fw-medium">
-                    Password *
-                  </label>
-                  <input
-                    id="password"
-                    name="password"
-                    type="password"
-                    className="form-control"
-                    placeholder="At least 6 characters"
-                    value={form.password}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-6">
-                  <label
-                    htmlFor="confirm_password"
-                    className="form-label fw-medium"
-                  >
-                    Confirm Password *
-                  </label>
-                  <input
-                    id="confirm_password"
-                    name="confirm_password"
-                    type="password"
-                    className="form-control"
-                    placeholder="Re-enter your password"
-                    value={form.confirm_password}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-12">
-                  <hr className="my-2" />
-                  <h6 className="text-muted text-uppercase small fw-bold mb-0">
-                    Address Details
-                  </h6>
-                </div>
-
-                <div className="col-12">
-                  <label htmlFor="address" className="form-label fw-medium">
-                    Address *
-                  </label>
-                  <input
-                    id="address"
-                    name="address"
-                    type="text"
-                    className="form-control"
-                    placeholder="House number, street"
-                    value={form.address}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-4">
-                  <label htmlFor="village" className="form-label fw-medium">
-                    Village *
-                  </label>
-                  <input
-                    id="village"
-                    name="village"
-                    type="text"
-                    className="form-control"
-                    placeholder="Village name"
-                    value={form.village}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-4">
-                  <label htmlFor="district" className="form-label fw-medium">
-                    District *
-                  </label>
-                  <input
-                    id="district"
-                    name="district"
-                    type="text"
-                    className="form-control"
-                    placeholder="District name"
-                    value={form.district}
-                    onChange={handleChange}
-                  />
-                </div>
-
-                <div className="col-md-4">
-                  <label htmlFor="state" className="form-label fw-medium">
-                    State *
-                  </label>
-                  <input
-                    id="state"
-                    name="state"
-                    type="text"
-                    className="form-control"
-                    placeholder="State name"
-                    value={form.state}
-                    onChange={handleChange}
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                className="btn btn-agri btn-lg w-100 mt-4"
-                disabled={isSubmitting}
-              >
-                {isSubmitting ? (
-                  <>
-                    <span className="spinner-border spinner-border-sm me-2" />
-                    Creating your account...
-                  </>
-                ) : (
-                  'Create Account'
-                )}
-              </button>
-            </form>
-
-            <p className="text-center text-muted mt-4 mb-0">
-              Already registered?{' '}
-              <Link
-                to="/login"
-                className="text-agri fw-semibold text-decoration-none"
-              >
-                Sign in
-              </Link>
-            </p>
+    <div className="flex min-h-screen items-center justify-center bg-cream p-4 sm:p-8">
+      <div className="w-full max-w-2xl rounded-3xl border border-border bg-surface p-6 shadow-sm sm:p-8">
+        <div className="mb-6 flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-forest text-lime">
+            <Sprout className="h-6 w-6" />
+          </div>
+          <div>
+            <h1 className="text-2xl font-bold text-ink">Farmer Registration</h1>
+            <p className="text-sm text-muted">Register once to book mandi slots and track payments.</p>
           </div>
         </div>
+
+        {serverError && (
+          <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-800">
+            {serverError}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit(onSubmit)} className="grid grid-cols-1 gap-4 sm:grid-cols-2" noValidate>
+          <Input
+            label="Full Name"
+            placeholder="Harpreet Singh"
+            error={errors.full_name?.message}
+            {...register('full_name', { required: 'Full name is required.' })}
+          />
+          <Input
+            type="email"
+            label="Email Address"
+            placeholder="harpreet@example.com"
+            error={errors.email?.message}
+            {...register('email', {
+              required: 'Email is required.',
+              pattern: { value: /^\S+@\S+\.\S+$/, message: 'Enter a valid email address.' },
+            })}
+          />
+          <Input
+            label="Phone Number"
+            placeholder="9876543210"
+            error={errors.phone?.message}
+            {...register('phone', {
+              required: 'Phone number is required.',
+              pattern: { value: /^\d{10,15}$/, message: 'Phone must be 10 to 15 digits.' },
+            })}
+          />
+          <Input
+            type="password"
+            label="Password"
+            placeholder="Minimum 6 characters"
+            error={errors.password?.message}
+            {...register('password', {
+              required: 'Password is required.',
+              minLength: { value: 6, message: 'Password must be at least 6 characters.' },
+            })}
+          />
+          <Input
+            label="Village"
+            placeholder="Sahnewal"
+            error={errors.village?.message}
+            {...register('village', { required: 'Village is required.' })}
+          />
+          <Input
+            label="District"
+            placeholder="Ludhiana"
+            error={errors.district?.message}
+            {...register('district', { required: 'District is required.' })}
+          />
+          <Input
+            label="State"
+            placeholder="Punjab"
+            error={errors.state?.message}
+            {...register('state', { required: 'State is required.' })}
+          />
+          <Input
+            label="Address (optional)"
+            placeholder="Ward / Street"
+            error={errors.address?.message}
+            {...register('address')}
+          />
+
+          <div className="sm:col-span-2 mt-2">
+            <Button type="submit" variant="primary" size="lg" isLoading={isSubmitting} className="w-full">
+              <UserPlus className="h-4 w-4" />
+              Create Farmer Account
+            </Button>
+          </div>
+        </form>
+
+        <p className="mt-6 text-center text-sm text-muted">
+          Already registered?{' '}
+          <Link to="/login" className="font-semibold text-forest hover:underline">
+            Sign in here
+          </Link>
+        </p>
       </div>
     </div>
   );

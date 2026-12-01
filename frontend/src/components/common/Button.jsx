@@ -4,6 +4,7 @@ const VARIANTS = {
   primary: 'bg-forest text-white hover:bg-forest-dark border-transparent',
   lime: 'bg-lime text-forest-dark hover:bg-lime-soft border-transparent font-semibold',
   secondary: 'bg-surface text-ink border-border hover:bg-cream',
+  outlineLight: 'bg-white/10 text-white border-white/30 hover:bg-white/20',
   danger: 'bg-red-700 text-white hover:bg-red-800 border-transparent',
   ghost: 'bg-transparent text-forest hover:bg-forest/10 border-transparent',
 };

@@ -331,11 +331,7 @@ const LandingPage = () => {
                       </Button>
                     </Link>
                     <Link to="/login">
-                      <Button
-                        variant="secondary"
-                        size="lg"
-                        className="border-white/20 bg-forest text-white hover:bg-forest/80"
-                      >
+                      <Button variant="outlineLight" size="lg">
                         Sign In / Staff Portal
                       </Button>
                     </Link>
@@ -662,11 +658,7 @@ const LandingPage = () => {
                     </Button>
                   </Link>
                   <Link to="/login">
-                    <Button
-                      variant="secondary"
-                      size="lg"
-                      className="border-white/20 bg-forest-dark text-white hover:bg-forest-dark/80"
-                    >
+                    <Button variant="outlineLight" size="lg">
                       Sign In
                     </Button>
                   </Link>

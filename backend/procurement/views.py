@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 from accounts.permissions import IsAdmin, IsAuthenticatedUser, IsStaffOrAdmin
 from core.exceptions import ValidationException
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_mongo
 from core.responses import success_response
 from procurement import services
 from procurement.serializers import (
@@ -48,15 +48,13 @@ class CentreListCreateView(APIView):
         if is_active_param is not None and is_active_param != '':
             is_active = is_active_param.lower() == 'true'
 
-        queryset = services.list_centres_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_centres_query(
             keyword=request.query_params.get('q'),
             is_active=is_active,
             district=request.query_params.get('district'),
             ordering=request.query_params.get('ordering', 'name'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(ProcurementCentreSerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
     @extend_schema(
         tags=['Centres'],
@@ -156,7 +154,7 @@ class SlotListCreateView(APIView):
         summary='List procurement slots (Staff/Admin)',
         operation_id='v1_slots_list',
         parameters=[
-            OpenApiParameter('centre_id', int, required=False),
+            OpenApiParameter('centre_id', str, required=False),
             OpenApiParameter('date_from', str, required=False),
             OpenApiParameter('date_to', str, required=False),
             OpenApiParameter('status', str, required=False),
@@ -165,7 +163,7 @@ class SlotListCreateView(APIView):
         responses={200: SlotSerializer(many=True)},
     )
     def get(self, request):
-        queryset = services.list_slots_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_slots_query(
             user=request.user,
             centre_id=request.query_params.get('centre_id'),
             date_from=request.query_params.get('date_from'),
@@ -173,9 +171,7 @@ class SlotListCreateView(APIView):
             status_filter=request.query_params.get('status'),
             ordering=request.query_params.get('ordering', 'date'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(SlotSerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
     @extend_schema(
         tags=['Slots'],
@@ -201,7 +197,7 @@ class SlotAvailableView(APIView):
         summary='Browse available slots by centre',
         operation_id='v1_slots_available',
         parameters=[
-            OpenApiParameter('centre_id', int, required=True),
+            OpenApiParameter('centre_id', str, required=True),
             OpenApiParameter('date', str, required=False),
         ],
         responses={200: api_envelope('SlotAvailableEnvelope')},
@@ -270,10 +266,10 @@ class CropPriceListCreateView(APIView):
         responses={200: CropPriceSerializer(many=True)},
     )
     def get(self, request):
-        queryset = services.list_crop_prices_queryset(crop_name=request.query_params.get('crop_name'))
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(CropPriceSerializer(page, many=True).data)
+        collection, query, sort_spec, serialize_fn = services.list_crop_prices_query(
+            crop_name=request.query_params.get('crop_name')
+        )
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
     @extend_schema(
         tags=['Crop Prices'],
@@ -318,8 +314,8 @@ class ProcurementListCreateView(APIView):
         summary='List procurement records',
         operation_id='v1_procurement_list',
         parameters=[
-            OpenApiParameter('centre_id', int, required=False),
-            OpenApiParameter('farmer_id', int, required=False),
+            OpenApiParameter('centre_id', str, required=False),
+            OpenApiParameter('farmer_id', str, required=False),
             OpenApiParameter('payment_status', str, required=False),
             OpenApiParameter('crop_name', str, required=False),
             OpenApiParameter('date_from', str, required=False),
@@ -330,7 +326,7 @@ class ProcurementListCreateView(APIView):
         responses={200: ProcurementSerializer(many=True)},
     )
     def get(self, request):
-        queryset = services.list_procurements_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_procurements_query(
             user=request.user,
             centre_id=request.query_params.get('centre_id'),
             farmer_id=request.query_params.get('farmer_id'),
@@ -341,9 +337,7 @@ class ProcurementListCreateView(APIView):
             q=request.query_params.get('q'),
             ordering=request.query_params.get('ordering', '-procurement_date'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(ProcurementSerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
     @extend_schema(
         tags=['Procurement'],

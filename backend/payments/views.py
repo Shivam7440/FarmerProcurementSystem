@@ -4,7 +4,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsAuthenticatedUser, IsFarmer, IsStaffOrAdmin
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_mongo
 from core.responses import success_response
 from payments import services
 from payments.serializers import PaymentCreateSerializer, PaymentEntrySerializer
@@ -21,8 +21,8 @@ class PaymentListCreateView(APIView):
         summary='List payment entries',
         operation_id='v1_payments_list',
         parameters=[
-            OpenApiParameter('centre_id', int, required=False),
-            OpenApiParameter('procurement_id', int, required=False),
+            OpenApiParameter('centre_id', str, required=False),
+            OpenApiParameter('procurement_id', str, required=False),
             OpenApiParameter('status', str, required=False),
             OpenApiParameter('payment_method', str, required=False),
             OpenApiParameter('q', str, required=False),
@@ -33,7 +33,7 @@ class PaymentListCreateView(APIView):
         responses={200: PaymentEntrySerializer(many=True)},
     )
     def get(self, request):
-        queryset = services.list_payments_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_payments_query(
             user=request.user,
             centre_id=request.query_params.get('centre_id'),
             procurement_id=request.query_params.get('procurement_id'),
@@ -42,9 +42,7 @@ class PaymentListCreateView(APIView):
             q=request.query_params.get('q'),
             ordering=request.query_params.get('ordering', '-payment_date'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(PaymentEntrySerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
     @extend_schema(
         tags=['Payments'],
@@ -89,14 +87,12 @@ class MyPaymentsView(APIView):
         responses={200: PaymentEntrySerializer(many=True)},
     )
     def get(self, request):
-        queryset = services.list_payments_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_payments_query(
             user=request.user,
             status_filter=request.query_params.get('status'),
             ordering=request.query_params.get('ordering', '-payment_date'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(PaymentEntrySerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
 
 class PaymentExportCSVView(APIView):

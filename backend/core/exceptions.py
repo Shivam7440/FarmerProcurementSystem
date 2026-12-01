@@ -1,7 +1,7 @@
 import logging
 
 from django.core.exceptions import ValidationError as DjangoValidationError
-from django.db import IntegrityError
+from pymongo.errors import DuplicateKeyError
 from rest_framework import status
 from rest_framework.exceptions import (
     AuthenticationFailed,
@@ -13,7 +13,6 @@ from rest_framework.exceptions import (
     ValidationError as DRFValidationError,
 )
 from rest_framework.response import Response
-from rest_framework.views import exception_handler as drf_exception_handler
 
 logger = logging.getLogger(__name__)
 
@@ -104,16 +103,18 @@ def custom_exception_handler(exc, context):
             status=status.HTTP_400_BAD_REQUEST,
         )
 
-    if isinstance(exc, IntegrityError):
-        logger.warning('Database integrity error: %s', exc)
+    if isinstance(exc, DuplicateKeyError):
+        logger.warning('MongoDB duplicate key error: %s', exc)
         return Response(
             {
                 'success': False,
                 'message': 'This operation conflicts with an existing record.',
-                'errors': {'non_field_errors': ['Unique or integrity constraint violation.']},
+                'errors': {'non_field_errors': ['Unique constraint violation.']},
             },
             status=status.HTTP_409_CONFLICT,
         )
+
+    from rest_framework.views import exception_handler as drf_exception_handler
 
     response = drf_exception_handler(exc, context)
     if response is not None:

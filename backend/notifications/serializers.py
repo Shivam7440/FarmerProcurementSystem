@@ -1,9 +1,11 @@
 from rest_framework import serializers
 
-from notifications.models import Notification
 
-
-class NotificationSerializer(serializers.ModelSerializer):
-    class Meta:
-        model = Notification
-        fields = ['id', 'type', 'title', 'message', 'is_read', 'metadata', 'created_at']
+class NotificationSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    type = serializers.CharField()
+    title = serializers.CharField()
+    message = serializers.CharField()
+    is_read = serializers.BooleanField()
+    metadata = serializers.DictField()
+    created_at = serializers.DateTimeField()

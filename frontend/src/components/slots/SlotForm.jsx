@@ -41,7 +41,7 @@ const SlotForm = ({ initialData, centres = [], onSubmit, onCancel, isSubmitting 
       onSubmit={handleSubmit((vals) =>
         onSubmit({
           ...vals,
-          centre_id: Number(vals.centre_id),
+          centre_id: vals.centre_id,
           max_farmers: Number(vals.max_farmers),
           max_concurrent_serving: Number(vals.max_concurrent_serving),
         }),

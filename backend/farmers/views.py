@@ -3,7 +3,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsAdmin, IsFarmer, IsStaffOrAdmin
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_items
 from core.responses import success_response
 from farmers import dashboard_service, reports_service, services, staff_dashboard_service
 from farmers.serializers import FarmerProfileSerializer, FarmerProfileUpdateSerializer
@@ -88,15 +88,13 @@ class FarmerDirectoryView(APIView):
         responses={200: FarmerProfileSerializer(many=True)},
     )
     def get(self, request):
-        queryset = staff_dashboard_service.list_farmers_queryset(
+        items = staff_dashboard_service.list_farmers_items(
             keyword=request.query_params.get('q'),
             district=request.query_params.get('district'),
             village=request.query_params.get('village'),
             ordering=request.query_params.get('ordering', 'user__full_name'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(FarmerProfileSerializer(page, many=True).data)
+        return paginate_items(items, request)
 
 
 class FarmerDetailView(APIView):
@@ -125,7 +123,7 @@ class SystemReportView(APIView):
         parameters=[
             OpenApiParameter('date_from', str, required=False),
             OpenApiParameter('date_to', str, required=False),
-            OpenApiParameter('centre_id', int, required=False),
+            OpenApiParameter('centre_id', str, required=False),
         ],
         responses={200: api_envelope('SystemReportEnvelope')},
     )
@@ -149,7 +147,7 @@ class SystemReportExportCSVView(APIView):
             OpenApiParameter('report_type', str, required=False),
             OpenApiParameter('date_from', str, required=False),
             OpenApiParameter('date_to', str, required=False),
-            OpenApiParameter('centre_id', int, required=False),
+            OpenApiParameter('centre_id', str, required=False),
         ],
         responses={200: {'type': 'string', 'format': 'binary'}},
     )

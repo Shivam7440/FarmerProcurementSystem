@@ -18,7 +18,7 @@ from accounts.serializers import (
 from accounts.throttles import LoginRateThrottle, RegisterRateThrottle
 from core.constants import Roles
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_mongo
 from core.responses import success_response
 
 
@@ -180,15 +180,13 @@ class AdminUserListView(APIView):
         if is_active_param is not None and is_active_param != '':
             is_active = is_active_param.lower() == 'true'
 
-        queryset = services.list_users_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_users_query(
             role=request.query_params.get('role'),
             is_active=is_active,
             keyword=request.query_params.get('q'),
             ordering=request.query_params.get('ordering', '-created_at'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(UserSerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
 
 class AdminUserDetailView(APIView):

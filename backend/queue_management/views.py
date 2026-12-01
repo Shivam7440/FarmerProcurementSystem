@@ -5,7 +5,7 @@ from rest_framework.views import APIView
 from accounts.permissions import IsAuthenticatedUser, IsFarmer, IsStaffOrAdmin
 from core.exceptions import ValidationException
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_mongo
 from core.responses import success_response
 from queue_management import services
 from queue_management.serializers import (
@@ -33,15 +33,13 @@ class BookingListCreateView(APIView):
     def get(self, request):
         status_param = request.query_params.get('status')
         status_list = [s.strip() for s in status_param.split(',') if s.strip()] if status_param else None
-        queryset = services.list_my_bookings_queryset(
+        collection, query, sort_spec, serialize_fn = services.list_my_bookings_query(
             request.user,
             status_list=status_list,
             q=request.query_params.get('q'),
             ordering=request.query_params.get('ordering', '-created_at'),
         )
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        return paginator.get_paginated_response(BookingSerializer(page, many=True).data)
+        return paginate_mongo(collection, query, sort_spec, request, serialize_fn)
 
     @extend_schema(
         tags=['Bookings'],
@@ -112,7 +110,7 @@ class QueueStatusView(APIView):
         tags=['Queue'],
         summary='Get live queue snapshot for a slot',
         operation_id='v1_queue_status',
-        parameters=[OpenApiParameter('slot_id', int, required=True)],
+        parameters=[OpenApiParameter('slot_id', str, required=True)],
         responses={200: api_envelope('QueueStatusEnvelope')},
     )
     def get(self, request):

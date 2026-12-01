@@ -1,11 +1,11 @@
 [tool.pytest.ini_options]
-DJANGO_SETTINGS_MODULE = "config.settings"
+pythonpath = ["."]
 python_files = ["test_*.py", "*_test.py"]
 asyncio_mode = "auto"
 
 [tool.ruff]
 line-length = 110
-exclude = ["venv", "migrations"]
+exclude = ["venv"]
 target-version = "py312"
 
 [tool.ruff.lint]

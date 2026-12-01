@@ -3,22 +3,16 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
-from django.db.models import Count, F, Sum
-from django.db.models.functions import Coalesce
 from django.utils import timezone
 
-from accounts.models import FarmerProfile, StaffProfile, User
 from accounts.services import create_privileged_user, register_farmer
+from accounts.user import load_user_by_id
 from core.constants import BookingStatus, PaymentMethod, PaymentStatus, Roles
-from core.models import AuditLog
+from core.indexes import ensure_indexes
+from core.mongo import Collections, col, parse_oid, to_decimal
 from farmers.reports_service import get_system_report
-from notifications.models import Notification
-from payments.models import PaymentEntry
 from payments.services import record_payment_entry
-from procurement.models import CropPrice, Procurement, ProcurementCentre, Slot
 from procurement.services import create_centre, create_crop_price, create_procurement, create_slot
-from queue_management.models import Booking
 from queue_management.services import (
     call_next,
     cancel_booking,
@@ -96,7 +90,7 @@ DEMO_FARMERS = [
     ('Jaswinder Kaur Bains', 'jaswinder@farmer.in', '9876500113', 'Jandiala Guru', 'Amritsar'),
     ('Satnam Singh Sohi', 'satnam@farmer.in', '9876500114', 'Nabha', 'Patiala'),
     ('Rupinder Kaur Tiwana', 'rupinder@farmer.in', '9876500115', 'Rajpura', 'Patiala'),
-    ('charanjit Singh Pannu', 'charanjit@farmer.in', '9876500116', 'Samana', 'Patiala'),
+    ('Charanjit Singh Pannu', 'charanjit@farmer.in', '9876500116', 'Samana', 'Patiala'),
     ('Bhupinder Singh Kahlon', 'bhupinder@farmer.in', '9876500117', 'Patran', 'Patiala'),
     ('Tejinder Kaur Mangat', 'tejinder@farmer.in', '9876500118', 'Payal', 'Ludhiana'),
 ]
@@ -118,7 +112,7 @@ PAYMENT_MODES = [
 
 
 class Command(BaseCommand):
-    help = 'Seed idempotent realistic Punjab agricultural procurement demo data.'
+    help = 'Seed idempotent realistic Punjab agricultural procurement demo data in MongoDB.'
 
     def add_arguments(self, parser):
         parser.add_argument('--reset', action='store_true', help='Clear existing demo data before seeding.')
@@ -128,40 +122,44 @@ class Command(BaseCommand):
         if not settings.DEBUG and not options.get('force'):
             raise CommandError('Refusing to seed demo data when DEBUG=False. Pass --force to override.')
 
+        ensure_indexes()
+
         if options.get('reset'):
             self._reset_demo_data()
 
-        if User.objects.filter(email=DEMO_ADMIN_EMAIL).exists() and Booking.objects.exists():
+        if col(Collections.USERS).find_one({'email': DEMO_ADMIN_EMAIL}, {'_id': 1}) and col(Collections.BOOKINGS).count_documents({}) > 0:
             self.stdout.write(self.style.WARNING('Demo data already present. Verifying consistency...'))
             self._verify_consistency()
             self._print_summary()
             return
 
-        self.stdout.write('Seeding demo data through application services...')
+        self.stdout.write('Seeding MongoDB demo data through application services...')
         self._seed_all()
         self._verify_consistency()
         self._print_summary()
 
-    @transaction.atomic
     def _reset_demo_data(self):
-        self.stdout.write('Clearing existing demo data...')
-        PaymentEntry.objects.all().delete()
-        Procurement.objects.all().delete()
-        Booking.objects.all().delete()
-        Slot.objects.all().delete()
-        CropPrice.objects.all().delete()
-        Notification.objects.all().delete()
-        AuditLog.objects.all().delete()
-        StaffProfile.objects.all().delete()
-        FarmerProfile.objects.all().delete()
-        ProcurementCentre.objects.all().delete()
-        User.objects.filter(is_superuser=False).delete()
-        User.objects.filter(email=DEMO_ADMIN_EMAIL).delete()
+        self.stdout.write('Clearing existing MongoDB collections...')
+        for name in [
+            Collections.PAYMENTS,
+            Collections.PROCUREMENTS,
+            Collections.BOOKINGS,
+            Collections.QUEUE_COUNTERS,
+            Collections.SLOTS,
+            Collections.CROP_PRICES,
+            Collections.NOTIFICATIONS,
+            Collections.AUDIT_LOGS,
+            Collections.TOKEN_BLACKLIST,
+            Collections.STAFF,
+            Collections.FARMERS,
+            Collections.CENTRES,
+            Collections.USERS,
+        ]:
+            col(name).delete_many({})
 
     def _seed_all(self):
         today = timezone.localdate()
 
-        # 1. Admin
         admin_data = create_privileged_user({
             'full_name': 'Rajeshwar Singh Admin',
             'email': DEMO_ADMIN_EMAIL,
@@ -169,15 +167,13 @@ class Command(BaseCommand):
             'password': 'Admin@123',
             'role': Roles.ADMIN,
         })
-        admin_user = User.objects.get(pk=admin_data['id'])
+        admin_user = load_user_by_id(admin_data['id'])
 
-        # 2. Centres
         centres_by_code = {}
         for c in DEMO_CENTRES:
             created = create_centre(c, admin_user)
-            centres_by_code[created['code']] = ProcurementCentre.objects.get(pk=created['id'])
+            centres_by_code[created['code']] = created
 
-        # 3. Staff assigned to centres
         staff_by_code = {}
         for full_name, email, phone, code in DEMO_STAFF:
             created = create_privileged_user(
@@ -187,13 +183,12 @@ class Command(BaseCommand):
                     'phone': phone,
                     'password': 'Staff@123',
                     'role': Roles.STAFF,
-                    'centre_ids': [centres_by_code[code].id],
+                    'centre_ids': [centres_by_code[code]['id']],
                 },
                 actor=admin_user,
             )
-            staff_by_code[code] = User.objects.get(pk=created['id'])
+            staff_by_code[code] = load_user_by_id(created['id'])
 
-        # 4. Farmers (spread created_at across last 120 days for growth chart)
         farmer_users = []
         for idx, (full_name, email, phone, village, district) in enumerate(DEMO_FARMERS):
             res = register_farmer({
@@ -206,13 +201,12 @@ class Command(BaseCommand):
                 'state': 'Punjab',
                 'address': f'House {12 + idx}, {village}, {district}',
             })
-            f_user = User.objects.get(pk=res['user']['id'])
+            f_user = load_user_by_id(res['user']['id'])
             reg_days_ago = max(1, 118 - (idx * 6))
             reg_dt = timezone.now() - timedelta(days=reg_days_ago)
-            User.objects.filter(pk=f_user.id).update(created_at=reg_dt)
+            col(Collections.USERS).update_one({'_id': f_user._id}, {'$set': {'created_at': reg_dt}})
             farmer_users.append(f_user)
 
-        # 5. Crop Prices (historical + current)
         for crop_name, unit, old_price, curr_price, _ in CROPS:
             create_crop_price(
                 {
@@ -235,13 +229,13 @@ class Command(BaseCommand):
                 admin_user,
             )
 
-        # 6. Historical slots & bookings across last 120 days (52+ completed/cancelled/no_show bookings)
         centre_codes = ['LDH', 'JLD', 'ASR', 'PTL']
         history_offsets = [115, 108, 100, 92, 85, 78, 70, 62, 55, 48, 40, 33, 27, 21, 16, 11, 7, 4, 2]
         booking_counter = 0
 
         for step_idx, days_ago in enumerate(history_offsets):
             slot_date = today - timedelta(days=days_ago)
+            slot_date_str = slot_date.isoformat()
             for c_idx, code in enumerate(centre_codes):
                 if (step_idx + c_idx) % 2 != 0 and days_ago > 30:
                     continue
@@ -249,7 +243,7 @@ class Command(BaseCommand):
                 staff_user = staff_by_code[code]
                 slot_dict = create_slot(
                     {
-                        'centre_id': centre.id,
+                        'centre_id': centre['id'],
                         'date': slot_date,
                         'start_time': time(9, 0),
                         'end_time': time(12, 0),
@@ -260,12 +254,13 @@ class Command(BaseCommand):
                 )
                 slot_id = slot_dict['id']
 
-                # Book 2-3 farmers in this historical slot
                 for f_offset in range(2):
                     farmer_user = farmer_users[(step_idx * 3 + c_idx * 2 + f_offset) % len(farmer_users)]
-                    if Booking.objects.filter(
-                        farmer__user=farmer_user, booking_date=slot_date, status__in=BookingStatus.ACTIVE
-                    ).exists():
+                    fp_oid = parse_oid(farmer_user.farmer_profile['id'])
+                    if col(Collections.BOOKINGS).find_one(
+                        {'farmer_id': fp_oid, 'booking_date': slot_date_str, 'status': {'$in': list(BookingStatus.ACTIVE)}},
+                        {'_id': 1},
+                    ):
                         continue
 
                     b = create_booking(farmer_user, {'slot_id': slot_id}, allow_past=True)
@@ -296,22 +291,24 @@ class Command(BaseCommand):
                         staff_user,
                     )
 
-                    # Set realistic serving/completion timestamps for 30-day average service ETA
                     serve_dt = timezone.make_aware(datetime.combine(slot_date, time(9, 15 + f_offset * 12)))
                     done_dt = serve_dt + timedelta(minutes=8 + (booking_counter % 6))
-                    Booking.objects.filter(pk=b_id).update(serving_at=serve_dt, completed_at=done_dt)
-                    Procurement.objects.filter(pk=proc['id']).update(procurement_date=slot_date)
+                    col(Collections.BOOKINGS).update_one(
+                        {'_id': parse_oid(b_id)},
+                        {'$set': {'serving_at': serve_dt, 'completed_at': done_dt}},
+                    )
+                    col(Collections.PROCUREMENTS).update_one(
+                        {'_id': parse_oid(proc['id'])},
+                        {'$set': {'procurement_date': slot_date_str}},
+                    )
 
-                    # Payments: mostly paid, some partial, some pending
                     total_amt = Decimal(proc['total_amount'])
                     mode = PAYMENT_MODES[booking_counter % len(PAYMENT_MODES)]
                     pay_dt = done_dt + timedelta(hours=2)
 
                     if booking_counter % 7 == 0:
-                        # Pending (0 paid)
                         pass
                     elif booking_counter % 5 == 0:
-                        # Partial (~50%)
                         part = (total_amt / Decimal('2')).quantize(Decimal('0.01'))
                         record_payment_entry(
                             {
@@ -337,11 +334,10 @@ class Command(BaseCommand):
                             staff_user,
                         )
 
-        # 7. Today's live queue at Ludhiana (slot with serving + called + waiting + confirmed + completed)
         ldh_staff = staff_by_code['LDH']
         live_slot_dict = create_slot(
             {
-                'centre_id': centres_by_code['LDH'].id,
+                'centre_id': centres_by_code['LDH']['id'],
                 'date': today,
                 'start_time': time(8, 0),
                 'end_time': time(23, 55),
@@ -352,7 +348,6 @@ class Command(BaseCommand):
         )
         live_slot_id = live_slot_dict['id']
 
-        # Farmer 0: completed earlier today
         b_done = create_booking(farmer_users[0], {'slot_id': live_slot_id}, allow_past=True)
         check_in_booking(b_done['id'], farmer_users[0])
         call_next(live_slot_id, ldh_staff)
@@ -372,30 +367,25 @@ class Command(BaseCommand):
             ldh_staff,
         )
 
-        # Farmer 1: currently SERVING
         b_srv = create_booking(farmer_users[1], {'slot_id': live_slot_id}, allow_past=True)
         check_in_booking(b_srv['id'], farmer_users[1])
         call_next(live_slot_id, ldh_staff)
         mark_serving(b_srv['id'], ldh_staff)
 
-        # Farmer 2: currently CALLED
         b_cal = create_booking(farmer_users[2], {'slot_id': live_slot_id}, allow_past=True)
         check_in_booking(b_cal['id'], farmer_users[2])
         call_next(live_slot_id, ldh_staff)
 
-        # Farmers 3, 4, 5: WAITING in queue
         for idx in [3, 4, 5]:
             bw = create_booking(farmer_users[idx], {'slot_id': live_slot_id}, allow_past=True)
             check_in_booking(bw['id'], farmer_users[idx])
 
-        # Farmer 6: CONFIRMED (upcoming check-in)
         create_booking(farmer_users[6], {'slot_id': live_slot_id}, allow_past=True)
 
-        # Today's second live slot at Jalandhar
         jld_staff = staff_by_code['JLD']
         jld_today = create_slot(
             {
-                'centre_id': centres_by_code['JLD'].id,
+                'centre_id': centres_by_code['JLD']['id'],
                 'date': today,
                 'start_time': time(8, 0),
                 'end_time': time(23, 55),
@@ -409,15 +399,15 @@ class Command(BaseCommand):
             check_in_booking(bw['id'], farmer_users[idx])
         call_next(jld_today['id'], jld_staff)
 
-        # 8. Future 7 days of slots (open, partially booked, fully booked)
         for day_offset in range(1, 8):
             f_date = today + timedelta(days=day_offset)
+            f_date_str = f_date.isoformat()
             for c_idx, code in enumerate(centre_codes):
                 s_staff = staff_by_code[code]
                 s_centre = centres_by_code[code]
                 morning = create_slot(
                     {
-                        'centre_id': s_centre.id,
+                        'centre_id': s_centre['id'],
                         'date': f_date,
                         'start_time': time(9, 0),
                         'end_time': time(12, 0),
@@ -425,9 +415,9 @@ class Command(BaseCommand):
                     },
                     s_staff,
                 )
-                afternoon = create_slot(
+                create_slot(
                     {
-                        'centre_id': s_centre.id,
+                        'centre_id': s_centre['id'],
                         'date': f_date,
                         'start_time': time(14, 0),
                         'end_time': time(17, 0),
@@ -435,66 +425,80 @@ class Command(BaseCommand):
                     },
                     s_staff,
                 )
-                # Fill Amritsar tomorrow morning completely to demonstrate FULL slot
                 if day_offset == 1 and code == 'ASR':
                     for f_i in [9, 10, 11]:
                         create_booking(farmer_users[f_i], {'slot_id': morning['id']})
                 elif day_offset <= 3:
-                    # Partially book morning slot
                     f_user = farmer_users[(day_offset * 4 + c_idx) % len(farmer_users)]
-                    if not Booking.objects.filter(
-                        farmer__user=f_user,
-                        booking_date=f_date,
-                        status__in=BookingStatus.ACTIVE,
-                    ).exists():
+                    fp_oid = parse_oid(f_user.farmer_profile['id'])
+                    if not col(Collections.BOOKINGS).find_one(
+                        {'farmer_id': fp_oid, 'booking_date': f_date_str, 'status': {'$in': list(BookingStatus.ACTIVE)}},
+                        {'_id': 1},
+                    ):
                         create_booking(f_user, {'slot_id': morning['id']})
-                # Afternoon stays completely open (`0/6`)
-                _ = afternoon
 
     def _verify_consistency(self):
-        duplicate_tokens = (
-            Booking.objects.values('slot_id', 'token_number')
-            .annotate(cnt=Count('id'))
-            .filter(cnt__gt=1)
-            .count()
+        duplicate_tokens = list(
+            col(Collections.BOOKINGS).aggregate([
+                {'$group': {'_id': {'slot_id': '$slot_id', 'token_number': '$token_number'}, 'cnt': {'$sum': 1}}},
+                {'$match': {'cnt': {'$gt': 1}}},
+            ])
         )
         if duplicate_tokens:
-            raise CommandError(f'Consistency check failed: {duplicate_tokens} duplicate tokens found.')
+            raise CommandError(f'Consistency check failed: {len(duplicate_tokens)} duplicate tokens found.')
 
-        overbooked = Slot.objects.filter(booked_count__gt=F('max_farmers')).count()
+        overbooked = col(Collections.SLOTS).count_documents({'$expr': {'$gt': ['$booked_count', '$max_farmers']}})
         if overbooked:
             raise CommandError(f'Consistency check failed: {overbooked} overbooked slots found.')
 
         report = get_system_report()
-        db_proc_total = Procurement.objects.aggregate(total=Coalesce(Sum('total_amount'), Decimal('0.00')))['total']
-        db_paid_total = PaymentEntry.objects.aggregate(total=Coalesce(Sum('amount'), Decimal('0.00')))['total']
+        proc_sum = list(col(Collections.PROCUREMENTS).aggregate([{'$group': {'_id': None, 'total': {'$sum': '$total_amount'}}}]))
+        pay_sum = list(col(Collections.PAYMENTS).aggregate([{'$group': {'_id': None, 'total': {'$sum': '$amount'}}}]))
+        db_proc_total = to_decimal(proc_sum[0]['total']).quantize(Decimal('0.01')) if proc_sum else Decimal('0.00')
+        db_paid_total = to_decimal(pay_sum[0]['total']).quantize(Decimal('0.01')) if pay_sum else Decimal('0.00')
 
         if Decimal(report['procurement_summary']['total_value']) != db_proc_total:
             raise CommandError('Consistency check failed: report procurement total mismatch.')
         if Decimal(report['payment_summary']['total_paid_amount']) != db_paid_total:
             raise CommandError('Consistency check failed: report paid total mismatch.')
 
-        # Check every procurement paid_amount equals sum of its PaymentEntry rows
-        for proc in Procurement.objects.all():
-            entry_sum = proc.payment_entries.aggregate(total=Coalesce(Sum('amount'), Decimal('0.00')))['total']
-            if proc.paid_amount != entry_sum:
-                raise CommandError(f'Consistency check failed for {proc.receipt_number}: {proc.paid_amount} != {entry_sum}')
+        pay_by_proc = {
+            row['_id']: to_decimal(row['total']).quantize(Decimal('0.01'))
+            for row in col(Collections.PAYMENTS).aggregate([
+                {'$group': {'_id': '$procurement_id', 'total': {'$sum': '$amount'}}}
+            ])
+        }
+        for proc in col(Collections.PROCUREMENTS).find({}):
+            paid_stored = to_decimal(proc.get('paid_amount', '0.00')).quantize(Decimal('0.01'))
+            paid_entries = pay_by_proc.get(proc['_id'], Decimal('0.00'))
+            if paid_stored != paid_entries:
+                raise CommandError(
+                    f"Consistency check failed for {proc['receipt_number']}: {paid_stored} != {paid_entries}"
+                )
 
         self.stdout.write(self.style.SUCCESS('Consistency check PASSED (0 duplicates, 0 overbooked, aggregates match).'))
 
     def _print_summary(self):
-        self.stdout.write('\n=== Demo Seed Summary ===')
-        self.stdout.write(f'  Users:        {User.objects.count()} (Farmers: {FarmerProfile.objects.count()}, Staff: {StaffProfile.objects.count()})')
-        self.stdout.write(f'  Centres:      {ProcurementCentre.objects.count()}')
-        self.stdout.write(f'  Slots:        {Slot.objects.count()}')
-        self.stdout.write(f'  Bookings:     {Booking.objects.count()}')
+        self.stdout.write('\n=== MongoDB Demo Seed Summary ===')
+        self.stdout.write(
+            f'  Users:        {col(Collections.USERS).count_documents({})} '
+            f'(Farmers: {col(Collections.FARMERS).count_documents({})}, Staff: {col(Collections.STAFF).count_documents({})})'
+        )
+        self.stdout.write(f'  Centres:      {col(Collections.CENTRES).count_documents({})}')
+        self.stdout.write(f'  Slots:        {col(Collections.SLOTS).count_documents({})}')
+        self.stdout.write(f'  Bookings:     {col(Collections.BOOKINGS).count_documents({})}')
         for status_val, _ in BookingStatus.CHOICES:
-            self.stdout.write(f'    - {status_val:<10}: {Booking.objects.filter(status=status_val).count()}')
-        self.stdout.write(f'  Crop Prices:  {CropPrice.objects.count()}')
-        self.stdout.write(f'  Procurements: {Procurement.objects.count()}')
-        self.stdout.write(f'  Payments:     {PaymentEntry.objects.count()} (Pending: {Procurement.objects.filter(payment_status=PaymentStatus.PENDING).count()}, Partial: {Procurement.objects.filter(payment_status=PaymentStatus.PARTIAL).count()}, Paid: {Procurement.objects.filter(payment_status=PaymentStatus.PAID).count()})')
-        self.stdout.write(f'  Notifications:{Notification.objects.count()}')
-        self.stdout.write(f'  Audit Logs:   {AuditLog.objects.count()}')
+            self.stdout.write(f"    - {status_val:<10}: {col(Collections.BOOKINGS).count_documents({'status': status_val})}")
+        self.stdout.write(f'  Crop Prices:  {col(Collections.CROP_PRICES).count_documents({})}')
+        self.stdout.write(f'  Procurements: {col(Collections.PROCUREMENTS).count_documents({})}')
+        self.stdout.write(
+            f'  Payments:     {col(Collections.PAYMENTS).count_documents({})} '
+            f"(Pending: {col(Collections.PROCUREMENTS).count_documents({'payment_status': PaymentStatus.PENDING})}, "
+            f"Partial: {col(Collections.PROCUREMENTS).count_documents({'payment_status': PaymentStatus.PARTIAL})}, "
+            f"Paid: {col(Collections.PROCUREMENTS).count_documents({'payment_status': PaymentStatus.PAID})})"
+        )
+        self.stdout.write(f'  Notifications:{col(Collections.NOTIFICATIONS).count_documents({})}')
+        self.stdout.write(f'  Audit Logs:   {col(Collections.AUDIT_LOGS).count_documents({})}')
         self.stdout.write('\n=== Demo Credentials ===')
         self.stdout.write('  Admin : admin@procurement.in / Admin@123')
         self.stdout.write('  Staff : staff.ludhiana@procurement.in / Staff@123 (also jalandhar, amritsar, patiala)')

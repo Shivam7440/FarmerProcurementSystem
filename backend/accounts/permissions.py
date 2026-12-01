@@ -44,8 +44,8 @@ class IsStaffOrAdmin(RoleRequiredPermission):
 def get_assigned_centre_ids(user):
     if user.role == Roles.ADMIN:
         return None
-    if user.role == Roles.STAFF and hasattr(user, 'staff_profile'):
-        return list(user.staff_profile.assigned_centres.values_list('id', flat=True))
+    if user.role == Roles.STAFF and getattr(user, 'staff_profile', None):
+        return list(user.staff_profile.get('assigned_centre_ids', []))
     return []
 
 
@@ -55,5 +55,5 @@ def ensure_centre_access(user, centre_id):
     if user.role != Roles.STAFF:
         raise PermissionDeniedException('You do not have permission to manage this centre.')
     assigned_ids = get_assigned_centre_ids(user)
-    if int(centre_id) not in assigned_ids:
+    if str(centre_id) not in assigned_ids:
         raise PermissionDeniedException('You are not assigned to this procurement centre.')

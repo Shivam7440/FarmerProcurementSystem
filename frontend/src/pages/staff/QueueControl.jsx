@@ -113,7 +113,7 @@ const QueueControl = () => {
     if (!slotId) return;
     setActionBusy(true);
     try {
-      const res = await queueService.callNext(Number(slotId));
+      const res = await queueService.callNext(slotId);
       toast.success(`Called token ${res.token_number} (${res.farmer_name}).`);
       fetchQueue();
     } catch (err) {
@@ -127,7 +127,7 @@ const QueueControl = () => {
     if (!slotId) return;
     setActionBusy(true);
     try {
-      const res = await queueService.openCheckIn(Number(slotId));
+      const res = await queueService.openCheckIn(slotId);
       toast.success(`Checked in ${res.checked_in_count} confirmed booking(s).`);
       fetchQueue();
     } catch (err) {

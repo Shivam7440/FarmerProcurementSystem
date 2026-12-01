@@ -1,88 +1,55 @@
 # Architectural Decisions (`docs/DECISIONS.md`)
 
-## Decision 1: Database Migration from MongoDB (PyMongo) to PostgreSQL (Django ORM)
+## Decision 1: Local MongoDB (PyMongo) + No Docker Architecture
 
 ### Context
-The original repository uses PyMongo against a standalone MongoDB instance (`mongodb://localhost:27017`) while leaving Django's `db.sqlite3` configured only for Django internals. However, the system requirements mandate:
-1. **Multi-row ACID transactions with row-level locking** (`select_for_update`) for slot capacity reservation, sequential token generation, concurrent `Call Next` with per-slot active serving limits, atomic procurement + booking completion + receipt generation + audit logging, and installment payment overpayment protection.
-2. **Transaction `on_commit` hooks** so Django Channels WebSocket broadcasts never fire for rolled-back transactions.
-3. **Standard JWT refresh rotation and token blacklisting** via `djangorestframework-simplejwt` (`token_blacklist`), which requires Django ORM models.
-4. **Complex relational aggregations** for admin analytics (daily volume, monthly trends, crop distribution, centre performance, completion rate, farmer growth), `select_related`/`prefetch_related` N+1 prevention, and `pytest-django` transactional concurrency tests.
+For local college evaluation on macOS without Docker overhead, the system runs directly against a locally installed **MongoDB Community Server** (`mongodb://localhost:27017`, database `farmer_procurement_db`) and **local Redis** (`redis://127.0.0.1:6379`).
 
-### Evaluation of Current Setup
-- Standalone MongoDB (non-replica-set) **cannot** execute multi-document ACID transactions (`Transaction numbers are only allowed on a replica set member`).
-- PyMongo bypasses Django's `transaction.atomic()`, `transaction.on_commit()`, `select_for_update()`, `SimpleJWT` token blacklist, and Django ORM aggregation/migration tooling.
-- Maintaining MongoDB for application data alongside Django ORM for `simplejwt` would create an inconsistent hybrid data-access layer, violating the no-hybrid rule.
+### Evaluation & Implementation
+- All PostgreSQL (`psycopg`, `dj-database-url`) and Docker (`docker-compose.yml`) configurations are removed completely.
+- Django ORM is **not** used for any application data (`DATABASES = {}` in `backend/config/settings.py`; zero ORM `models.py` or `migrations/` remain).
+- A centralized PyMongo connection and serialization helper layer (`backend/core/mongo.py`) provides a thread-safe `MongoClient` singleton, `ObjectId` parsing/string formatting, `Decimal128` ↔ `Decimal` helpers, and ISO datetime formatting.
+- All indexes (unique, compound, partial unique, and TTL) are managed idempotently in `backend/core/indexes.py` and initialized via `python manage.py init_db`.
 
-### Decision
-**Migrate 100% of application data, queries, indexes, constraints, and seeding to PostgreSQL 16 with Django ORM** (`psycopg[binary]`), and remove PyMongo completely.
-- Provide `docker-compose.yml` at the repository root to start `postgres:16-alpine` and `redis:7-alpine` with a single command (`docker compose up -d`).
-- Support `DATABASE_URL` / `DB_*` environment variables in `backend/config/settings.py`.
-
----
-
-## Decision 2: Authentication, JWT & Rate Limiting
-
-- Use a custom Django `AbstractBaseUser` (`accounts.User`) supporting login via **email or phone** (`identifier`) and role (`FARMER`, `STAFF`, `ADMIN`), with separate `FarmerProfile` and `StaffProfile` (including `assigned_centres` M2M / FK relationship).
-- Use `djangorestframework-simplejwt` with `ROTATE_REFRESH_TOKENS = True`, `BLACKLIST_AFTER_ROTATION = True`, and `rest_framework_simplejwt.token_blacklist`.
-- Enforce `is_active` checks on login, token refresh, REST authentication, and WebSocket JWT middleware so deactivated users are rejected immediately.
-- Enforce DRF throttling (`ScopedRateThrottle`) on login and registration endpoints returning HTTP `429`.
+### MongoDB Collections (`farmer_procurement_db`)
+1. `users` (unique `email`, unique `phone`)
+2. `farmers` (unique `user_id`, district/village indexes)
+3. `staff` (unique `user_id`, `assigned_centre_ids`)
+4. `procurement_centres` (unique `code`, unique `name_lower`)
+5. `procurement_slots` (unique `(centre_id, date, start_time)`)
+6. `queue_counters` (atomic `$inc` sequence counters for slot tokens and procurement receipts)
+7. `bookings` (unique `(slot_id, token_sequence)`, unique `(slot_id, token_number)`, partial unique active booking per `(farmer_id, slot_id)`)
+8. `crop_prices` (unique `(crop_name_lower, unit_lower, effective_from)`)
+9. `procurements` (unique `receipt_number`, partial unique `booking_id`)
+10. `payments` (partial unique `transaction_id`, partial unique `idempotency_key`)
+11. `notifications`
+12. `audit_logs`
+13. `token_blacklist` (unique `jti`, TTL index on `expires_at`)
 
 ---
 
-## Decision 3: Domain State Machine, Tokens & Concurrency
+## Decision 2: Authentication, Custom User Wrapper & PyJWT
 
-- **Booking status state machine** enforced in `queue_management/services.py`:
-  - `confirmed` -> `waiting` (check-in / window opens) or `cancelled`
-  - `waiting` -> `called` (`Call Next`) or `cancelled`
-  - `called` -> `serving` (`Mark Serving`) or `no_show`
-  - `serving` -> `completed` (only upon procurement recording)
-  - Terminal states: `completed`, `cancelled`, `no_show`.
-  - Every transition validates the source state, writes an `AuditLog`, creates a `Notification` where applicable, and queues Channels broadcasts via `transaction.on_commit()`.
-- **Tokens**: `Slot` tracks `next_token_seq` (locked via `select_for_update()` during booking creation) and formats tokens as `<CENTRE_CODE>-<MMDD>-<SEQ:03d>` (e.g., `LDH-0412-007`), guaranteed unique via `(slot, token_number)` DB constraint.
-- **Overlapping slot & booking rules**:
-  - Slot creation/update locks the `Centre` row and rejects overlapping `[start_time, end_time)` on the same `date`.
-  - Booking creation locks `FarmerProfile` + `Slot` rows, checks capacity (`booked_count < max_farmers`), checks `(farmer, slot)` uniqueness, and checks for overlapping active bookings across all centres on the same date.
-- **Call Next concurrency**: Locks the `Slot` row and active `Booking` rows (`select_for_update()`), enforces `active_called_or_serving < slot.max_concurrent_serving` (default 1 per assigned/active counter), claims the lowest-sequence `waiting` booking atomically, and sets `status = called`.
+- Password hashing uses Django's `django.contrib.auth.hashers` (`make_password` / `check_password`), requiring zero SQL auth tables.
+- Requests authenticate via `ActiveJWTAuthentication` (`accounts/authentication.py`), which verifies `HS256` tokens signed with `JWT_SECRET` via `PyJWT` (`accounts/jwt_tokens.py`), loads the user from MongoDB `users`/`farmers`/`staff` into `MongoUser`, and rejects deactivated (`is_active=False`) accounts immediately.
+- DRF's `UNAUTHENTICATED_USER` is set to `accounts.user.AnonymousMongoUser` so unauthenticated requests never load `django.contrib.auth.models`.
+- Refresh tokens rotate on every `/api/v1/auth/refresh/` call and are invalidated atomically by inserting their `jti` into MongoDB `token_blacklist` (with TTL cleanup).
 
 ---
 
-## Decision 4: Financial Precision & Installment Payments
+## Decision 3: Standalone MongoDB Concurrency & Consistency Safeguards
 
-- Use `DecimalField` exclusively for `quantity`, `price_per_unit`, `total_amount`, and `PaymentEntry.amount` (never `float`).
-- Support partial/installment payments via `PaymentEntry` linked to `Procurement`.
-- `Procurement` caches/computes `paid_amount` inside `transaction.atomic()` with `select_for_update()` on the `Procurement` row:
-  - `paid_amount == 0` -> `pending`
-  - `0 < paid_amount < total_amount` -> `partial`
-  - `paid_amount >= total_amount` -> `paid`
-- Reject amounts `<= 0`, overpayments (`paid_amount + amount > total_amount`), duplicate `transaction_id`, and duplicate `idempotency_key`.
-
----
-
-## Decision 5: API Contract, Versioning & OpenAPI
-
-- Mount all API endpoints under `/api/v1/` (plus `/api/schema/` and `/api/docs/` via `drf-spectacular`, and `/api/v1/health/`).
-- Standardize every response via a custom `StandardJSONRenderer` and `custom_exception_handler`:
-  - Success: `{ "success": true, "message": "...", "data": { ... } }`
-  - Error: `{ "success": false, "message": "...", "errors": { ... } }`
-  - Paginated list inside `data`: `{ "count": N, "next": ..., "previous": ..., "results": [...] }`.
+Standalone MongoDB Community Server does not run as a replica set, so multi-document ACID transactions are avoided in favor of single-document atomic operations (`find_one_and_update`), unique/partial indexes, and compensating rollbacks:
+- **Slot Booking Capacity:** Reserves a seat atomically via `find_one_and_update` matching `{'is_active': True, '$expr': {'$lt': ['$booked_count', '$max_farmers']}}` with `{'$inc': {'booked_count': 1}}`.
+- **Sequential Tokens & Receipts:** Generated atomically via `$inc` on `queue_counters`.
+- **Duplicate Booking Protection:** Enforced by partial unique index `uq_active_booking_farmer_slot`; any `DuplicateKeyError` rolls back `booked_count` by `-1`.
+- **`Call Next` Concurrency:** Atomically transitions a single lowest-sequence `waiting` booking to `called` via `find_one_and_update`, then verifies `in_service_count <= max_concurrent_serving` (reverting if exceeded).
+- **Installment Payment Safety:** Atomically reserves payment balance via `find_one_and_update` matching `{'$expr': {'$lte': [{'$add': ['$paid_amount', amount]}, '$total_amount']}}`, inserts into `payments` (enforcing unique `transaction_id` & `idempotency_key`), and computes `payment_status` (`pending`/`partial`/`paid`) via an atomic pipeline update.
 
 ---
 
-## Decision 6: Real-time Channels & Redis
+## Decision 4: Real-Time Channels & Local Redis
 
-- Configure `channels_redis.core.RedisChannelLayer` backed by Redis from `REDIS_URL`.
-- Authenticate WebSocket connections in `JWTAuthMiddleware` via `?token=` or `Sec-WebSocket-Protocol` subprotocol, rejecting invalid/expired/deactivated users with close code `4401`.
-- Enforce authorization in consumers:
-  - `QueueConsumer` (`ws/v1/queue/<slot_id>/`): farmers must hold a booking in that slot; staff must be assigned to that slot's centre; admins may subscribe to any slot.
-  - `NotificationConsumer` (`ws/v1/notifications/`): users subscribe only to their own `user_notifications_<id>` group.
-- Broadcast `queue_updated`, `booking_called`, and `notification_created` inside `transaction.on_commit()`.
-
----
-
-## Decision 7: Frontend Architecture & Design System
-
-- Replace Bootstrap 5 with **Tailwind CSS** configured with the reference palette tokens:
-  - `forest`: `#164B37`, `forest-dark`: `#103B2C`, `lime`: `#C8F451`, `lime-soft`: `#D9F76B`, `cream`: `#F5F6EB`, `surface`: `#FFFFFF`, `ink`: `#202923`, `muted`: `#7A867D`, `border`: `#E5EBDD`.
-- Replace all emojis with **Lucide React** icons.
-- Use **React Hook Form** for validated forms, **Recharts** for admin analytics charts, and **Vitest + React Testing Library** for frontend unit/integration tests.
+- Django Channels continues using `channels_redis.core.RedisChannelLayer` backed by local Redis (`REDIS_URL=redis://127.0.0.1:6379`).
+- `JWTAuthMiddleware` (`queue_management/channels_auth.py`) authenticates WebSocket connections via `?token=` or `Sec-WebSocket-Protocol` against MongoDB `users`.
+- `QueueConsumer` (`ws/v1/queue/<slot_id>/`) accepts 24-char ObjectId strings and checks farmer booking ownership or staff centre assignment before subscribing.

@@ -83,8 +83,8 @@ const ProcurementForm = ({
         };
         if (isWalkIn) {
           payload.is_walk_in = true;
-          payload.centre_id = Number(vals.centre_id);
-          payload.farmer_id = Number(vals.farmer_id);
+          payload.centre_id = vals.centre_id;
+          payload.farmer_id = vals.farmer_id;
         } else {
           payload.booking_id = booking.booking_id;
         }

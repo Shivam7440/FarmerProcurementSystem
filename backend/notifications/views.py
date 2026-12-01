@@ -3,7 +3,7 @@ from rest_framework.views import APIView
 
 from accounts.permissions import IsAuthenticatedUser
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_mongo
 from core.responses import success_response
 from notifications import services
 from notifications.serializers import NotificationSerializer
@@ -25,10 +25,10 @@ class NotificationListView(APIView):
     )
     def get(self, request):
         unread_only = request.query_params.get('unread_only', '').lower() == 'true'
-        queryset = services.list_notifications_queryset(request.user, unread_only=unread_only)
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        data = paginator.get_paginated_response(NotificationSerializer(page, many=True).data).data
+        collection, query, sort_spec, serialize_fn = services.list_notifications_query(
+            request.user, unread_only=unread_only
+        )
+        data = paginate_mongo(collection, query, sort_spec, request, serialize_fn).data
         data['unread_count'] = services.get_unread_count(request.user.id)
         return success_response(message='Notifications retrieved.', data=data)
 

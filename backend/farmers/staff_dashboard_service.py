@@ -1,159 +1,285 @@
+from datetime import datetime, time, timedelta
+from datetime import timezone as dt_timezone
 from decimal import Decimal
 
-from django.db.models import Count, F, Q, Sum
-from django.db.models.functions import Coalesce
 from django.utils import timezone
+from pymongo import ASCENDING, DESCENDING
 
-from accounts.models import FarmerProfile
 from accounts.permissions import get_assigned_centre_ids
 from core.constants import BookingStatus, PaymentStatus, Roles
 from core.exceptions import NotFoundException
-from payments.models import PaymentEntry
-from payments.serializers import PaymentEntrySerializer
-from procurement.models import Procurement, ProcurementCentre, Slot
-from procurement.serializers import ProcurementSerializer
-from queue_management.models import Booking
-from queue_management.serializers import BookingSerializer
+from core.mongo import Collections, col, escape_regex, iso_dt, parse_oid, str_id, to_decimal
+from payments.services import serialize_payments
+from procurement.services import serialize_procurements
+from queue_management.services import serialize_bookings
 
 
 def get_staff_dashboard(user):
     today = timezone.localdate()
+    today_str = today.isoformat()
+    tz = timezone.get_current_timezone()
+    today_start_utc = timezone.make_aware(datetime.combine(today, time.min), tz).astimezone(dt_timezone.utc)
+    today_end_utc = timezone.make_aware(datetime.combine(today + timedelta(days=1), time.min), tz).astimezone(dt_timezone.utc)
+
     assigned = get_assigned_centre_ids(user)
-
-    bookings_qs = Booking.objects.filter(booking_date=today)
-    slots_qs = Slot.objects.select_related('centre').filter(date=today, is_active=True)
-    proc_qs = Procurement.objects.filter(procurement_date=today)
-    all_proc_qs = Procurement.objects.all()
-    pay_qs = PaymentEntry.objects.filter(payment_date__date=today)
-    centres_qs = ProcurementCentre.objects.filter(is_active=True)
-
+    centre_match = {}
+    slot_centre_match = {}
     if assigned is not None:
-        bookings_qs = bookings_qs.filter(centre_id__in=assigned)
-        slots_qs = slots_qs.filter(centre_id__in=assigned)
-        proc_qs = proc_qs.filter(centre_id__in=assigned)
-        all_proc_qs = all_proc_qs.filter(centre_id__in=assigned)
-        pay_qs = pay_qs.filter(centre_id__in=assigned)
-        centres_qs = centres_qs.filter(id__in=assigned)
+        assigned_oids = [parse_oid(cid) for cid in assigned]
+        centre_match = {'centre_id': {'$in': assigned_oids}}
+        slot_centre_match = {'_id': {'$in': assigned_oids}}
 
-    booking_counts = bookings_qs.aggregate(
-        total=Count('id'),
-        confirmed=Count('id', filter=Q(status=BookingStatus.CONFIRMED)),
-        waiting=Count('id', filter=Q(status=BookingStatus.WAITING)),
-        called=Count('id', filter=Q(status=BookingStatus.CALLED)),
-        serving=Count('id', filter=Q(status=BookingStatus.SERVING)),
-        completed=Count('id', filter=Q(status=BookingStatus.COMPLETED)),
-        cancelled=Count('id', filter=Q(status=BookingStatus.CANCELLED)),
-        no_show=Count('id', filter=Q(status=BookingStatus.NO_SHOW)),
-    )
+    booking_counts = {
+        'total': 0,
+        'confirmed': 0,
+        'waiting': 0,
+        'called': 0,
+        'serving': 0,
+        'completed': 0,
+        'cancelled': 0,
+        'no_show': 0,
+    }
+    for row in col(Collections.BOOKINGS).aggregate([
+        {'$match': {'booking_date': today_str, **centre_match}},
+        {'$group': {'_id': '$status', 'cnt': {'$sum': 1}}},
+    ]):
+        st = row['_id']
+        cnt = int(row['cnt'])
+        booking_counts['total'] += cnt
+        if st in booking_counts:
+            booking_counts[st] = cnt
 
-    slots_annotated = slots_qs.annotate(
-        waiting_count=Count('bookings', filter=Q(bookings__status=BookingStatus.WAITING)),
-        in_service_count=Count('bookings', filter=Q(bookings__status__in=BookingStatus.IN_SERVICE)),
-    ).order_by('start_time', 'id')
+    slots_docs = list(
+        col(Collections.SLOTS)
+        .find({'date': today_str, 'is_active': True, **centre_match})
+        .sort([('start_time', ASCENDING), ('_id', ASCENDING)])
+    )
+    slot_ids = [s['_id'] for s in slots_docs]
+    centre_ids = list({s['centre_id'] for s in slots_docs})
+    centre_map = {
+        c['_id']: c for c in col(Collections.CENTRES).find({'_id': {'$in': centre_ids}})
+    } if centre_ids else {}
 
-    active_slots = [
-        {
-            'slot_id': s.id,
-            'centre_id': s.centre_id,
-            'centre_code': s.centre.code,
-            'centre_name': s.centre.name,
-            'start_time': s.start_time.strftime('%H:%M:%S'),
-            'end_time': s.end_time.strftime('%H:%M:%S'),
-            'current_token': s.current_token,
-            'waiting_count': s.waiting_count,
-            'in_service_count': s.in_service_count,
-            'booked_count': s.booked_count,
-            'max_farmers': s.max_farmers,
-        }
-        for s in slots_annotated
-    ]
+    slot_status_counts = {}
+    if slot_ids:
+        for row in col(Collections.BOOKINGS).aggregate([
+            {'$match': {'slot_id': {'$in': slot_ids}, 'status': {'$in': [BookingStatus.WAITING, *BookingStatus.IN_SERVICE]}}},
+            {'$group': {'_id': {'slot_id': '$slot_id', 'status': '$status'}, 'cnt': {'$sum': 1}}},
+        ]):
+            sid = row['_id']['slot_id']
+            st = row['_id']['status']
+            slot_status_counts.setdefault(sid, {'waiting': 0, 'in_service': 0})
+            if st == BookingStatus.WAITING:
+                slot_status_counts[sid]['waiting'] += int(row['cnt'])
+            else:
+                slot_status_counts[sid]['in_service'] += int(row['cnt'])
 
-    proc_agg = proc_qs.aggregate(
-        total_records=Count('id'),
-        total_quantity=Coalesce(Sum('quantity'), Decimal('0.00')),
-        total_value=Coalesce(Sum('total_amount'), Decimal('0.00')),
+    active_slots = []
+    for s in slots_docs:
+        c = centre_map.get(s['centre_id'], {})
+        counts = slot_status_counts.get(s['_id'], {'waiting': 0, 'in_service': 0})
+        active_slots.append({
+            'slot_id': str_id(s['_id']),
+            'centre_id': str_id(s['centre_id']),
+            'centre_code': c.get('code', ''),
+            'centre_name': c.get('name', ''),
+            'start_time': s['start_time'],
+            'end_time': s['end_time'],
+            'current_token': s.get('current_token'),
+            'waiting_count': counts['waiting'],
+            'in_service_count': counts['in_service'],
+            'booked_count': int(s.get('booked_count', 0)),
+            'max_farmers': int(s['max_farmers']),
+        })
+
+    proc_today = list(
+        col(Collections.PROCUREMENTS).aggregate([
+            {'$match': {'procurement_date': today_str, **centre_match}},
+            {
+                '$group': {
+                    '_id': None,
+                    'total_records': {'$sum': 1},
+                    'total_quantity': {'$sum': '$quantity'},
+                    'total_value': {'$sum': '$total_amount'},
+                }
+            },
+        ])
     )
-    pending_proc = all_proc_qs.exclude(payment_status=PaymentStatus.PAID).aggregate(
-        pending_count=Count('id'),
-        pending_amount=Coalesce(Sum(F('total_amount') - F('paid_amount')), Decimal('0.00')),
+    proc_records = int(proc_today[0]['total_records']) if proc_today else 0
+    proc_qty = to_decimal(proc_today[0]['total_quantity']).quantize(Decimal('0.01')) if proc_today else Decimal('0.00')
+    proc_val = to_decimal(proc_today[0]['total_value']).quantize(Decimal('0.01')) if proc_today else Decimal('0.00')
+
+    pending_rows = list(
+        col(Collections.PROCUREMENTS).aggregate([
+            {'$match': {'payment_status': {'$ne': PaymentStatus.PAID}, **centre_match}},
+            {
+                '$group': {
+                    '_id': None,
+                    'pending_count': {'$sum': 1},
+                    'pending_amount': {'$sum': {'$subtract': ['$total_amount', '$paid_amount']}},
+                }
+            },
+        ])
     )
-    pay_agg = pay_qs.aggregate(
-        paid_count=Count('id'),
-        paid_total=Coalesce(Sum('amount'), Decimal('0.00')),
+    pending_count = int(pending_rows[0]['pending_count']) if pending_rows else 0
+    pending_amount = to_decimal(pending_rows[0]['pending_amount']).quantize(Decimal('0.01')) if pending_rows else Decimal('0.00')
+
+    pay_today = list(
+        col(Collections.PAYMENTS).aggregate([
+            {
+                '$match': {
+                    'payment_date': {'$gte': today_start_utc, '$lt': today_end_utc},
+                    **centre_match,
+                }
+            },
+            {
+                '$group': {
+                    '_id': None,
+                    'paid_count': {'$sum': 1},
+                    'paid_total': {'$sum': '$amount'},
+                }
+            },
+        ])
     )
+    paid_count = int(pay_today[0]['paid_count']) if pay_today else 0
+    paid_total = to_decimal(pay_today[0]['paid_total']).quantize(Decimal('0.01')) if pay_today else Decimal('0.00')
+
+    active_centre_count = col(Collections.CENTRES).count_documents({'is_active': True, **slot_centre_match})
 
     return {
         'booking_stats': booking_counts,
         'active_slots': active_slots,
         'procurement_stats': {
-            'total_records': proc_agg['total_records'],
-            'total_quantity': str(proc_agg['total_quantity']),
-            'total_value': str(proc_agg['total_value']),
+            'total_records': proc_records,
+            'total_quantity': str(proc_qty),
+            'total_value': str(proc_val),
         },
         'payment_stats': {
-            'paid_count': pay_agg['paid_count'],
-            'paid_total': str(pay_agg['paid_total']),
-            'pending_count': pending_proc['pending_count'],
-            'pending_amount': str(pending_proc['pending_amount']),
+            'paid_count': paid_count,
+            'paid_total': str(paid_total),
+            'pending_count': pending_count,
+            'pending_amount': str(pending_amount),
         },
-        'active_centre_count': centres_qs.count(),
+        'active_centre_count': active_centre_count,
         'generated_at': timezone.now().isoformat(),
     }
 
 
-def list_farmers_queryset(keyword=None, district=None, village=None, ordering='user__full_name'):
-    queryset = FarmerProfile.objects.select_related('user').annotate(
-        booking_count=Count('bookings', distinct=True),
-        completed_count=Count('bookings', filter=Q(bookings__status=BookingStatus.COMPLETED), distinct=True),
-    )
-    if keyword:
-        queryset = queryset.filter(
-            Q(user__full_name__icontains=keyword)
-            | Q(user__phone__icontains=keyword)
-            | Q(user__email__icontains=keyword)
-            | Q(village__icontains=keyword)
-        )
+def list_farmers_items(keyword=None, district=None, village=None, ordering='user__full_name'):
+    query = {}
     if district:
-        queryset = queryset.filter(district__iexact=district)
+        query['district'] = {'$regex': f'^{escape_regex(district)}$', '$options': 'i'}
     if village:
-        queryset = queryset.filter(village__iexact=village)
+        query['village'] = {'$regex': f'^{escape_regex(village)}$', '$options': 'i'}
+    if keyword:
+        rx = {'$regex': escape_regex(keyword), '$options': 'i'}
+        matching_users = [
+            u['_id']
+            for u in col(Collections.USERS).find(
+                {'role': Roles.FARMER, '$or': [{'full_name': rx}, {'phone': rx}, {'email': rx}]},
+                {'_id': 1},
+            )
+        ]
+        query['$or'] = [{'village': rx}, *([{'user_id': {'$in': matching_users}}] if matching_users else [])]
 
-    allowed_orderings = {'user__full_name', '-user__full_name', 'district', 'village', '-created_at'}
-    if ordering in allowed_orderings:
-        queryset = queryset.order_by(ordering, 'id')
-    return queryset
+    farmers_docs = list(col(Collections.FARMERS).find(query))
+    if not farmers_docs:
+        return []
+
+    farmer_ids = [f['_id'] for f in farmers_docs]
+    user_ids = [f['user_id'] for f in farmers_docs]
+
+    user_map = {
+        u['_id']: u
+        for u in col(Collections.USERS).find({'_id': {'$in': user_ids}})
+    }
+
+    booking_stats = {}
+    for row in col(Collections.BOOKINGS).aggregate([
+        {'$match': {'farmer_id': {'$in': farmer_ids}}},
+        {
+            '$group': {
+                '_id': '$farmer_id',
+                'booking_count': {'$sum': 1},
+                'completed_count': {
+                    '$sum': {'$cond': [{'$eq': ['$status', BookingStatus.COMPLETED]}, 1, 0]}
+                },
+            }
+        },
+    ]):
+        booking_stats[row['_id']] = row
+
+    items = []
+    for f in farmers_docs:
+        u = user_map.get(f['user_id'])
+        if not u:
+            continue
+        stats = booking_stats.get(f['_id'], {})
+        items.append({
+            'id': str_id(f['_id']),
+            'user_id': str_id(u['_id']),
+            'full_name': u['full_name'],
+            'email': u['email'],
+            'phone': u['phone'],
+            'is_active': bool(u.get('is_active', True)),
+            'address': f.get('address', ''),
+            'village': f['village'],
+            'district': f['district'],
+            'state': f.get('state', 'Punjab'),
+            'booking_count': int(stats.get('booking_count', 0)),
+            'completed_count': int(stats.get('completed_count', 0)),
+            'created_at': iso_dt(f['created_at']),
+            '_sort_created': f['created_at'],
+        })
+
+    if ordering == '-user__full_name':
+        items.sort(key=lambda x: (x['full_name'].lower(), x['id']), reverse=True)
+    elif ordering == 'district':
+        items.sort(key=lambda x: (x['district'].lower(), x['id']))
+    elif ordering == 'village':
+        items.sort(key=lambda x: (x['village'].lower(), x['id']))
+    elif ordering == '-created_at':
+        items.sort(key=lambda x: (x['_sort_created'], x['id']), reverse=True)
+    else:
+        items.sort(key=lambda x: (x['full_name'].lower(), x['id']))
+
+    for item in items:
+        item.pop('_sort_created', None)
+    return items
 
 
 def get_farmer_detail(farmer_id, requesting_user):
-    farmer = FarmerProfile.objects.select_related('user').filter(pk=farmer_id).first()
+    farmer_oid = parse_oid(farmer_id, not_found_message='Farmer profile not found.')
+    farmer = col(Collections.FARMERS).find_one({'_id': farmer_oid})
     if not farmer:
         raise NotFoundException('Farmer profile not found.')
+    user_doc = col(Collections.USERS).find_one({'_id': farmer['user_id']})
+    if not user_doc:
+        raise NotFoundException('Farmer user account not found.')
 
     assigned = get_assigned_centre_ids(requesting_user) if requesting_user.role == Roles.STAFF else None
-
-    bookings_qs = Booking.objects.select_related('farmer__user', 'centre', 'slot', 'procurement').filter(farmer=farmer)
-    proc_qs = Procurement.objects.select_related('farmer__user', 'centre', 'booking', 'recorded_by').filter(farmer=farmer)
-    pay_qs = PaymentEntry.objects.select_related('procurement', 'farmer__user', 'centre', 'recorded_by').filter(farmer=farmer)
-
+    base_filter = {'farmer_id': farmer_oid}
     if assigned is not None:
-        bookings_qs = bookings_qs.filter(centre_id__in=assigned)
-        proc_qs = proc_qs.filter(centre_id__in=assigned)
-        pay_qs = pay_qs.filter(centre_id__in=assigned)
+        base_filter['centre_id'] = {'$in': [parse_oid(cid) for cid in assigned]}
+
+    booking_docs = list(col(Collections.BOOKINGS).find(base_filter).sort([('created_at', DESCENDING)]).limit(25))
+    proc_docs = list(col(Collections.PROCUREMENTS).find(base_filter).sort([('procurement_date', DESCENDING)]).limit(25))
+    pay_docs = list(col(Collections.PAYMENTS).find(base_filter).sort([('payment_date', DESCENDING)]).limit(25))
 
     return {
         'farmer': {
-            'id': farmer.id,
-            'user_id': farmer.user_id,
-            'full_name': farmer.user.full_name,
-            'email': farmer.user.email,
-            'phone': farmer.user.phone,
-            'address': farmer.address,
-            'village': farmer.village,
-            'district': farmer.district,
-            'state': farmer.state,
-            'is_active': farmer.user.is_active,
+            'id': str_id(farmer['_id']),
+            'user_id': str_id(user_doc['_id']),
+            'full_name': user_doc['full_name'],
+            'email': user_doc['email'],
+            'phone': user_doc['phone'],
+            'address': farmer.get('address', ''),
+            'village': farmer['village'],
+            'district': farmer['district'],
+            'state': farmer.get('state', 'Punjab'),
+            'is_active': bool(user_doc.get('is_active', True)),
         },
-        'bookings': BookingSerializer(bookings_qs.order_by('-created_at')[:25], many=True).data,
-        'procurements': ProcurementSerializer(proc_qs.order_by('-procurement_date')[:25], many=True).data,
-        'payments': PaymentEntrySerializer(pay_qs.order_by('-payment_date')[:25], many=True).data,
+        'bookings': serialize_bookings(booking_docs),
+        'procurements': serialize_procurements(proc_docs),
+        'payments': serialize_payments(pay_docs),
     }

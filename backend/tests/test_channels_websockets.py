@@ -1,7 +1,6 @@
 import pytest
 from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
-from django.db import connections
 
 from accounts.services import issue_tokens_for_user
 from config.asgi import application
@@ -9,7 +8,6 @@ from queue_management.services import call_next, check_in_booking, create_bookin
 
 
 @pytest.mark.asyncio
-@pytest.mark.django_db(transaction=True)
 async def test_websocket_auth_authorization_and_realtime_broadcasts(
     farmers, staff_ldh, staff_jld, future_slots
 ):
@@ -78,4 +76,3 @@ async def test_websocket_auth_authorization_and_realtime_broadcasts(
     await f1_queue_comm.disconnect()
     await f1_notif_comm.disconnect()
     await staff_comm.disconnect()
-    await database_sync_to_async(connections.close_all)()

@@ -2,25 +2,21 @@ from urllib.parse import parse_qs
 
 from channels.db import database_sync_to_async
 from channels.middleware import BaseMiddleware
-from rest_framework_simplejwt.exceptions import TokenError
-from rest_framework_simplejwt.tokens import AccessToken
 
-from accounts.models import User
+from accounts.jwt_tokens import decode_token
+from accounts.user import load_user_by_id
+from core.exceptions import AuthenticationException
 
 
 @database_sync_to_async
 def _load_user(raw_token):
     try:
-        token = AccessToken(raw_token)
-        user_id = token['user_id']
-        user = (
-            User.objects.select_related('farmer_profile', 'staff_profile')
-            .prefetch_related('staff_profile__assigned_centres')
-            .filter(pk=user_id, is_active=True)
-            .first()
-        )
+        payload = decode_token(raw_token, expected_type='access')
+        user = load_user_by_id(payload['user_id'])
+        if not user or not user.is_active:
+            return None
         return user
-    except (TokenError, KeyError, ValueError):
+    except (AuthenticationException, KeyError, ValueError):
         return None
 
 

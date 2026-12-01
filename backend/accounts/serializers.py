@@ -1,47 +1,19 @@
 from rest_framework import serializers
 
-from accounts.models import User
 from core.constants import Roles
 
 
-class UserSerializer(serializers.ModelSerializer):
-    assigned_centres = serializers.SerializerMethodField()
-    farmer_profile = serializers.SerializerMethodField()
-
-    class Meta:
-        model = User
-        fields = [
-            'id',
-            'full_name',
-            'email',
-            'phone',
-            'role',
-            'is_active',
-            'last_login',
-            'created_at',
-            'assigned_centres',
-            'farmer_profile',
-        ]
-
-    def get_assigned_centres(self, obj) -> list:
-        if obj.role != Roles.STAFF or not hasattr(obj, 'staff_profile'):
-            return []
-        return [
-            {'id': c.id, 'code': c.code, 'name': c.name}
-            for c in obj.staff_profile.assigned_centres.all()
-        ]
-
-    def get_farmer_profile(self, obj) -> dict | None:
-        if obj.role != Roles.FARMER or not hasattr(obj, 'farmer_profile'):
-            return None
-        fp = obj.farmer_profile
-        return {
-            'id': fp.id,
-            'address': fp.address,
-            'village': fp.village,
-            'district': fp.district,
-            'state': fp.state,
-        }
+class UserSerializer(serializers.Serializer):
+    id = serializers.CharField()
+    full_name = serializers.CharField()
+    email = serializers.EmailField()
+    phone = serializers.CharField()
+    role = serializers.CharField()
+    is_active = serializers.BooleanField()
+    last_login = serializers.DateTimeField(allow_null=True)
+    created_at = serializers.DateTimeField()
+    assigned_centres = serializers.ListField(child=serializers.DictField(), default=list)
+    farmer_profile = serializers.DictField(allow_null=True)
 
 
 class RegisterSerializer(serializers.Serializer):
@@ -76,7 +48,7 @@ class StaffCreateSerializer(serializers.Serializer):
     password = serializers.CharField(min_length=6, write_only=True)
     role = serializers.ChoiceField(choices=[Roles.STAFF, Roles.ADMIN], default=Roles.STAFF)
     centre_ids = serializers.ListField(
-        child=serializers.IntegerField(min_value=1),
+        child=serializers.CharField(),
         required=False,
         default=list,
     )
@@ -88,7 +60,7 @@ class UserStatusSerializer(serializers.Serializer):
 
 class StaffCentreAssignSerializer(serializers.Serializer):
     centre_ids = serializers.ListField(
-        child=serializers.IntegerField(min_value=1),
+        child=serializers.CharField(),
         required=False,
     )
-    centre_id = serializers.IntegerField(min_value=1, required=False, allow_null=True)
+    centre_id = serializers.CharField(required=False, allow_null=True, allow_blank=True)

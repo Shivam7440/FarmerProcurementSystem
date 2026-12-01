@@ -1,6 +1,6 @@
 # Smart Farmer Procurement & Queue Management System (MandiFlow)
 
-A full-stack agricultural procurement and real-time mandi queue platform built with **Django REST Framework**, **PostgreSQL**, **Django Channels (Redis)**, and **React + Tailwind CSS**.
+A full-stack agricultural procurement and real-time mandi queue platform built with **Django REST Framework**, **MongoDB (PyMongo)**, **Django Channels (Redis)**, and **React + Tailwind CSS**.
 
 ---
 
@@ -9,7 +9,7 @@ A full-stack agricultural procurement and real-time mandi queue platform built w
 Procurement centres (mandis) traditionally experience long, unscheduled waiting lines, manual token slips, opaque crop pricing/weighing records, and delayed payment visibility. This system digitizes the workflow end to end:
 
 - Farmers book centre time slots online, receive unique sequential queue tokens (`LDH-1201-007`), check in, and monitor live queue position and estimated waiting time in real time.
-- Staff operate centre-scoped live queues (`Call Next`, `Mark Serving`, `No-Show`), record crop procurement with server-verified `Decimal` totals and reference MSP prices, and log installment payments.
+- Staff operate centre-scoped live queues (`Call Next`, `Mark Serving`, `No-Show`), record crop procurement with server-verified `Decimal` / `Decimal128` totals and reference MSP prices, and log installment payments.
 - Administrators oversee user accounts, staff centre assignments, crop price revisions, cross-centre analytics with CSV exports, and immutable audit logs.
 
 ---
@@ -41,24 +41,29 @@ Procurement centres (mandis) traditionally experience long, unscheduled waiting 
 
 ## 3. Technology Stack
 
-- **Backend:** Python 3.12+, Django 6.1, Django REST Framework, `djangorestframework-simplejwt` (rotation + blacklist), `drf-spectacular` (OpenAPI 3 / Swagger), Django Channels + Daphne, `channels-redis`, `psycopg[binary]`
-- **Database & Broker:** PostgreSQL 16, Redis 7 (orchestrated via `docker-compose.yml`)
+- **Backend:** Python 3.12+, Django 6.1, Django REST Framework, `PyJWT` (access + single-use rotating refresh tokens with MongoDB `token_blacklist`), `drf-spectacular` (OpenAPI 3 / Swagger), Django Channels + Daphne, `channels-redis`, `pymongo`
+- **Database & Broker:** Local **MongoDB Community Server** (`farmer_procurement_db`, no ORM/SQL database), Local **Redis** (`127.0.0.1:6379` channel layer)
 - **Frontend:** React 19, Vite, React Router, Tailwind CSS v4, Axios (with 401 refresh queue interceptor), React Hook Form, Lucide React, Recharts
-- **Testing & Linting:** `pytest`, `pytest-django`, `pytest-asyncio`, Vitest, React Testing Library, `ruff`, `oxlint`
+- **Testing & Linting:** `pytest`, `pytest-asyncio`, Vitest, React Testing Library, `ruff`, `oxlint`
+
+> **No SQL Database / No Docker:** Application data, users, profiles, tokens, queue counters, analytics, and audit logs live 100% in MongoDB via PyMongo (`DATABASES = {}` in Django `settings.py`).
 
 ---
 
-## 4. Architecture
+## 4. Architecture & MongoDB Collections
 
 ```mermaid
 flowchart LR
     React["React 19 + Tailwind + Recharts"] -->|REST /api/v1/ + Bearer JWT| DRF["Django REST Framework + Daphne ASGI"]
     React -->|WebSocket /ws/v1/ + JWT| Channels["Django Channels Consumers"]
-    DRF -->|select_for_update + transaction.atomic| Postgres[("PostgreSQL 16")]
-    DRF -->|transaction.on_commit| Redis[("Redis 7 Channel Layer")]
+    DRF -->|Atomic find_one_and_update + Indexes| Mongo[("Local MongoDB Community Server")]
+    DRF -->|Channel group_send| Redis[("Local Redis Broker")]
     Redis --> Channels
     Channels -->|queue_updated / booking_called / notification_created| React
 ```
+
+**MongoDB Collections (`farmer_procurement_db`):**
+`users`, `farmers`, `staff`, `procurement_centres`, `procurement_slots`, `queue_counters`, `bookings`, `crop_prices`, `procurements`, `payments`, `notifications`, `audit_logs`, `token_blacklist`.
 
 ---
 
@@ -66,7 +71,6 @@ flowchart LR
 
 ```text
 farmer-procurement-system/
-├── docker-compose.yml
 ├── requirements.txt
 ├── README.md
 ├── docs/
@@ -79,14 +83,14 @@ farmer-procurement-system/
 │   ├── pyproject.toml
 │   ├── requirements.txt
 │   ├── .env.example
-│   ├── config/              # settings, root urls (/api/v1/, /api/docs/), asgi
-│   ├── core/                # AuditLog, StandardJSONRenderer, pagination, exceptions, seed_demo_data
-│   ├── accounts/            # Custom User, FarmerProfile, StaffProfile, JWT, throttling, admin user mgmt
+│   ├── config/              # settings (MongoDB + Redis + JWT), root urls (/api/v1/, /api/docs/), asgi
+│   ├── core/                # MongoClient singleton (mongo.py), indexes.py, init_db, seed_demo_data, AuditLog
+│   ├── accounts/            # MongoUser, PyJWT rotation/blacklist, PBKDF2 hashing, centre permissions
 │   ├── farmers/             # Farmer dashboard, staff dashboard, farmer directory, analytics & CSV export
-│   ├── procurement/         # Centres, Slots, CropPrice, Procurement, Receipt, CSV export
-│   ├── queue_management/    # Booking state machine, Call Next, Channels auth & QueueConsumer
-│   ├── payments/            # PaymentEntry installments, overpayment/idempotency checks, CSV export
-│   ├── notifications/       # Notification model, on_commit push, NotificationConsumer
+│   ├── procurement/         # Centres, Slots, CropPrice, Procurement (Decimal128), Receipt, CSV export
+│   ├── queue_management/    # Atomic booking/queue state machine, QueueConsumer, Channels JWT middleware
+│   ├── payments/            # PaymentEntry installments, atomic balance guard, idempotency, CSV export
+│   ├── notifications/       # Notification persistence & NotificationConsumer WebSocket push
 │   └── tests/               # P0, P1, concurrency, Channels WebSocket, and E2E tests
 └── frontend/
     ├── package.json
@@ -103,22 +107,48 @@ farmer-procurement-system/
 
 ---
 
-## 6. Setup & Running Locally
+## 6. macOS Local Setup & Running Instructions (No Docker)
 
-### Step 1: Start PostgreSQL & Redis
+### Prerequisites on macOS
+1. **Install Python 3.12+:** Download from https://www.python.org/downloads/ or run `brew install python`.
+2. **Install Node.js and npm:** Download LTS from https://nodejs.org/ or run `brew install node`.
+3. **Install MongoDB Community Server:**
+   ```bash
+   brew tap mongodb/brew
+   brew install mongodb-community@7.0 mongosh
+   ```
+4. **Install Redis:**
+   ```bash
+   brew install redis
+   ```
+   *(Note: `redis-server` and `redis-cli` are also bundled in `backend/venv/bin` if Homebrew bottles are unavailable on Intel Macs.)*
+
+### Step 1: Start Local MongoDB & Redis
 ```bash
-docker compose up -d
+# Start MongoDB Community Server on mongodb://localhost:27017
+brew services start mongodb-community@7.0
+mongosh --eval "db.runCommand({ ping: 1 })"
+
+# Start Redis on redis://127.0.0.1:6379
+brew services start redis
+redis-cli ping
 ```
-Default ports: PostgreSQL on `127.0.0.1:5433` (`farmer_procurement_db`, user `fps_user`, password `fps_password`) and Redis on `127.0.0.1:6379`.
+*(If using the `redis-server` inside `backend/venv`, run `./venv/bin/redis-server --port 6379` in its own terminal after activating `venv`.)*
 
 ### Step 2: Backend Setup
 ```bash
 cd backend
-python3 -m venv venv   # requires Python 3.12+ (e.g. python3.14 -m venv venv)
+python3 -m venv venv   # requires Python 3.12+
 source venv/bin/activate
 pip install -r requirements.txt
 cp .env.example .env
-python manage.py migrate
+```
+
+### Step 3: Initialize MongoDB & Seed Demo Data
+```bash
+cd backend
+source venv/bin/activate
+python manage.py init_db
 python manage.py seed_demo_data
 ```
 For production admin setup without demo data:
@@ -126,17 +156,21 @@ For production admin setup without demo data:
 python manage.py create_initial_admin --email admin@example.com --phone 9000000001 --password StrongPassword123
 ```
 
-### Step 3: Run Backend (HTTP + WebSockets)
+### Step 4: Run Django & React (Two Separate Terminals)
+Django (API + WebSockets) and React (Vite UI) run in **separate terminals**:
+
+**Terminal 1 — Django ASGI Server:**
 ```bash
 cd backend
 source venv/bin/activate
 python manage.py runserver 127.0.0.1:8000
 ```
 - API base: `http://127.0.0.1:8000/api/v1/`
+- DB Health (`MongoDB ping`): `http://127.0.0.1:8000/api/v1/db-health/`
 - Swagger UI: `http://127.0.0.1:8000/api/docs/`
 - OpenAPI Schema: `http://127.0.0.1:8000/api/schema/`
 
-### Step 4: Frontend Setup & Run
+**Terminal 2 — React Vite Dev Server:**
 ```bash
 cd frontend
 npm install
@@ -151,11 +185,12 @@ npm run dev
 
 ### `backend/.env`
 - `DEBUG` (`True` for local dev; `seed_demo_data` refuses to run when `False` unless `--force`)
-- `SECRET_KEY`, `ALLOWED_HOSTS`
-- `DATABASE_URL` (e.g. `postgresql://fps_user:fps_password@127.0.0.1:5433/farmer_procurement_db`)
-- `REDIS_URL` (`redis://127.0.0.1:6379/0`)
+- `SECRET_KEY`, `JWT_SECRET`, `ALLOWED_HOSTS`
+- `MONGO_URI` (default `mongodb://localhost:27017`)
+- `MONGO_DB_NAME` (default `farmer_procurement_db`)
+- `REDIS_URL` (default `redis://127.0.0.1:6379`)
 - `JWT_ACCESS_TOKEN_MINUTES`, `JWT_REFRESH_TOKEN_DAYS`
-- `CORS_ALLOWED_ORIGINS`
+- `CORS_ALLOWED_ORIGINS` (`http://localhost:5173,http://127.0.0.1:5173`)
 - `BOOKING_CANCEL_CUTOFF_HOURS`, `NO_SHOW_GRACE_MINUTES`, `DEFAULT_AVG_SERVICE_MINUTES`, `MAX_CONCURRENT_SERVING_PER_SLOT`
 
 ### `frontend/.env`
@@ -184,6 +219,8 @@ python manage.py seed_demo_data --reset
 
 ## 9. Testing & Linting Commands
 
+Make sure local MongoDB (`27017`) and local Redis (`6379`) are running before executing backend tests.
+
 ### Backend
 ```bash
 cd backend
@@ -204,7 +241,7 @@ npm run lint
 
 ## 10. Key Design Decisions & Known Limitations
 
-- **Booking State Machine:** `confirmed -> waiting -> called -> serving -> completed` (plus `cancelled` and `no_show` terminal branches). Every transition validates allowed source states and records an `AuditLog`.
-- **Concurrency Strategy:** Booking capacity reservation (`Slot`), token sequence increment, `Call Next` active-counter limits, and installment payment balance verification all run inside `transaction.atomic()` with PostgreSQL `select_for_update()` row locks and DB check/unique constraints. WebSocket broadcasts fire inside `transaction.on_commit()`.
-- **Payments Model:** Record-keeping only (installment `PaymentEntry` rows summed into `Procurement.paid_amount` with derived `pending`/`partial`/`paid` status). No live payment gateway is integrated.
-- **Known Limitations:** SMS/email alerts are not wired externally (in-app + WebSocket notifications only); no automatic background scheduler transitions `confirmed` to `waiting` or `called` to `no_show` without staff/farmer action or calling the check-in window endpoint.
+- **Pure MongoDB Data Layer (`DATABASES = {}`):** All 13 collections are accessed through PyMongo in `core/mongo.py` with indexes initialized by `core/indexes.py` (`python manage.py init_db`). ObjectIds are serialized as strings in JSON responses.
+- **Concurrency on Standalone MongoDB:** Uses atomic `find_one_and_update` with `$expr` guards (`booked_count < max_farmers`, `paid_amount + amount <= total_amount`), `queue_counters` `$inc` sequences, partial unique indexes, and compensating rollbacks where multi-document operations are required without a replica set.
+- **Passwords & JWT:** Passwords use Django's PBKDF2 hashers (`make_password` / `check_password`); JWTs use `PyJWT` signed with `JWT_SECRET` and single-use refresh token rotation stored in MongoDB `token_blacklist` (with TTL expiry).
+- **Payments Model:** Record-keeping only (installment `payments` documents summed into `procurements.paid_amount` with derived `pending`/`partial`/`paid` status). No external payment gateway is wired.

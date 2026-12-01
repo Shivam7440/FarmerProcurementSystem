@@ -1,20 +1,23 @@
-from django.db import connection
-from django.db.models import Q
+from datetime import datetime, time, timedelta
+from datetime import timezone as dt_timezone
+
+from django.utils import timezone
 from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
+from pymongo import DESCENDING
 from rest_framework import serializers, status
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAdmin
-from core.models import AuditLog
+from core.mongo import Collections, col, escape_regex, get_db, iso_dt, parse_date_obj, str_id
 from core.openapi import api_envelope
-from core.pagination import StandardPagination
+from core.pagination import paginate_mongo
 from core.responses import error_response, success_response
 
 
 class AuditLogItemSerializer(serializers.Serializer):
-    id = serializers.IntegerField()
-    actor_id = serializers.IntegerField(allow_null=True)
+    id = serializers.CharField()
+    actor_id = serializers.CharField(allow_null=True)
     actor_email = serializers.CharField()
     actor_name = serializers.CharField()
     action = serializers.CharField()
@@ -22,6 +25,29 @@ class AuditLogItemSerializer(serializers.Serializer):
     resource_id = serializers.CharField()
     details = serializers.DictField()
     created_at = serializers.DateTimeField()
+
+
+def _serialize_audit_logs(docs):
+    actor_ids = list({d['actor_id'] for d in docs if d.get('actor_id')})
+    actor_map = {}
+    if actor_ids:
+        for u in col(Collections.USERS).find({'_id': {'$in': actor_ids}}, {'full_name': 1}):
+            actor_map[u['_id']] = u.get('full_name', 'System')
+
+    return [
+        {
+            'id': str_id(item['_id']),
+            'actor_id': str_id(item.get('actor_id')),
+            'actor_email': item.get('actor_email', ''),
+            'actor_name': actor_map.get(item.get('actor_id'), 'System') if item.get('actor_id') else 'System',
+            'action': item['action'],
+            'resource_type': item['resource_type'],
+            'resource_id': item['resource_id'],
+            'details': item.get('details', {}),
+            'created_at': iso_dt(item['created_at']),
+        }
+        for item in docs
+    ]
 
 
 class HealthView(APIView):
@@ -52,23 +78,22 @@ class DatabaseHealthView(APIView):
 
     @extend_schema(
         tags=['Health'],
-        summary='PostgreSQL database health check',
+        summary='MongoDB database health check',
         operation_id='v1_db_health_check',
         responses={200: api_envelope('DbHealthEnvelope')},
     )
     def get(self, request):
         try:
-            with connection.cursor() as cursor:
-                cursor.execute('SELECT 1')
-                cursor.fetchone()
+            db = get_db()
+            db.command('ping')
         except Exception:
             return error_response(
                 message='Database is not reachable.',
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             )
         return success_response(
-            message='PostgreSQL connection successful.',
-            data={'status': 'connected', 'engine': connection.vendor},
+            message='MongoDB connection successful.',
+            data={'status': 'connected', 'engine': 'mongodb', 'database': db.name},
         )
 
 
@@ -91,8 +116,7 @@ class AuditLogListView(APIView):
         responses={200: AuditLogItemSerializer(many=True)},
     )
     def get(self, request):
-        queryset = AuditLog.objects.select_related('actor').all()
-
+        query = {}
         action = request.query_params.get('action')
         resource_type = request.query_params.get('resource_type')
         q = request.query_params.get('q')
@@ -100,30 +124,30 @@ class AuditLogListView(APIView):
         date_to = request.query_params.get('date_to')
 
         if action:
-            queryset = queryset.filter(action=action)
+            query['action'] = action
         if resource_type:
-            queryset = queryset.filter(resource_type=resource_type)
+            query['resource_type'] = resource_type
         if q:
-            queryset = queryset.filter(Q(actor_email__icontains=q) | Q(resource_id__icontains=q))
-        if date_from:
-            queryset = queryset.filter(created_at__date__gte=date_from)
-        if date_to:
-            queryset = queryset.filter(created_at__date__lte=date_to)
+            rx = {'$regex': escape_regex(q), '$options': 'i'}
+            query['$or'] = [{'actor_email': rx}, {'resource_id': rx}]
 
-        paginator = StandardPagination()
-        page = paginator.paginate_queryset(queryset, request)
-        results = [
-            {
-                'id': item.id,
-                'actor_id': item.actor_id,
-                'actor_email': item.actor_email,
-                'actor_name': item.actor.full_name if item.actor else 'System',
-                'action': item.action,
-                'resource_type': item.resource_type,
-                'resource_id': item.resource_id,
-                'details': item.details,
-                'created_at': item.created_at.isoformat(),
-            }
-            for item in page
-        ]
-        return paginator.get_paginated_response(results)
+        created_range = {}
+        tz = timezone.get_current_timezone()
+        if date_from:
+            d_from = parse_date_obj(date_from)
+            start_dt = timezone.make_aware(datetime.combine(d_from, time.min), tz).astimezone(dt_timezone.utc)
+            created_range['$gte'] = start_dt
+        if date_to:
+            d_to = parse_date_obj(date_to)
+            end_dt = timezone.make_aware(datetime.combine(d_to + timedelta(days=1), time.min), tz).astimezone(dt_timezone.utc)
+            created_range['$lt'] = end_dt
+        if created_range:
+            query['created_at'] = created_range
+
+        return paginate_mongo(
+            col(Collections.AUDIT_LOGS),
+            query,
+            [('created_at', DESCENDING), ('_id', DESCENDING)],
+            request,
+            _serialize_audit_logs,
+        )

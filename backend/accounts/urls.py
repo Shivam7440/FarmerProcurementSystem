@@ -24,8 +24,8 @@ urlpatterns = [
     path('me/', CurrentUserView.as_view(), name='auth-me'),
     path('change-password/', ChangePasswordView.as_view(), name='auth-change-password'),
     path('admin/users/', AdminUserListView.as_view(), name='admin-user-list'),
-    path('admin/users/<int:user_id>/', AdminUserDetailView.as_view(), name='admin-user-detail'),
-    path('admin/users/<int:user_id>/status/', AdminUserStatusView.as_view(), name='admin-user-status'),
+    path('admin/users/<str:user_id>/', AdminUserDetailView.as_view(), name='admin-user-detail'),
+    path('admin/users/<str:user_id>/status/', AdminUserStatusView.as_view(), name='admin-user-status'),
     path('admin/staff/', AdminStaffCreateView.as_view(), name='admin-staff-create'),
-    path('admin/staff/<int:user_id>/centres/', AdminStaffCentreAssignView.as_view(), name='admin-staff-centres'),
+    path('admin/staff/<str:user_id>/centres/', AdminStaffCentreAssignView.as_view(), name='admin-staff-centres'),
 ]

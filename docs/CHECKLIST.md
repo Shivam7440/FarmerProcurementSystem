@@ -26,10 +26,10 @@
 - [x] Commit Phase 1
 
 ## Phase 2: Real-Time (Django Channels + Redis)
-- [ ] Implement WebSocket JWT auth (query param + subprotocol) & role/centre/ownership authorization
-- [ ] Implement `transaction.on_commit()` broadcasts (`queue_updated`, `booking_called`, `notification_created`)
-- [ ] Write `WebsocketCommunicator` Channels tests and verify against Redis
-- [ ] Commit Phase 2
+- [x] Implement WebSocket JWT auth (query param + subprotocol) & role/centre/ownership authorization
+- [x] Implement `transaction.on_commit()` broadcasts (`queue_updated`, `booking_called`, `notification_created`)
+- [x] Write `WebsocketCommunicator` Channels tests and verify against Redis
+- [x] Commit Phase 2
 
 ## Phase 3: Seed Command (`seed_demo_data` + `create_initial_admin`)
 - [ ] Implement `create_initial_admin` production-safe command

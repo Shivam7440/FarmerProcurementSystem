@@ -68,7 +68,7 @@ def _schedule_queue_broadcast(slot_id):
 
 
 @transaction.atomic
-def create_booking(farmer_user, data):
+def create_booking(farmer_user, data, allow_past=False):
     serializer = BookingCreateSerializer(data=data)
     serializer.is_valid(raise_exception=True)
     slot_id = serializer.validated_data['slot_id']
@@ -86,7 +86,7 @@ def create_booking(farmer_user, data):
         raise ConflictException('This procurement centre is not currently active.')
 
     now = timezone.localtime()
-    if _slot_end_datetime(slot) <= now:
+    if not allow_past and _slot_end_datetime(slot) <= now:
         raise ConflictException('Past procurement slots cannot be booked.')
 
     if Booking.objects.filter(farmer=farmer, slot=slot, status__in=BookingStatus.ACTIVE).exists():
@@ -246,7 +246,7 @@ def open_checkin_window_for_slot(slot_id, actor=None):
 
 
 @transaction.atomic
-def cancel_booking(actor, booking_id, data=None):
+def cancel_booking(actor, booking_id, data=None, bypass_cutoff=False):
     serializer = BookingCancelSerializer(data=data or {})
     serializer.is_valid(raise_exception=True)
     reason = serializer.validated_data.get('reason', '').strip()
@@ -264,7 +264,7 @@ def cancel_booking(actor, booking_id, data=None):
         if booking.farmer.user_id != actor.id:
             raise PermissionDeniedException('You can only cancel your own booking.')
         cutoff = _slot_start_datetime(booking.slot) - timedelta(hours=settings.BOOKING_CANCEL_CUTOFF_HOURS)
-        if timezone.localtime() > cutoff:
+        if not bypass_cutoff and timezone.localtime() > cutoff:
             raise ConflictException(
                 f'Bookings cannot be cancelled within {settings.BOOKING_CANCEL_CUTOFF_HOURS} hours of slot start.'
             )

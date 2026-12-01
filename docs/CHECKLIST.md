@@ -32,10 +32,10 @@
 - [x] Commit Phase 2
 
 ## Phase 3: Seed Command (`seed_demo_data` + `create_initial_admin`)
-- [ ] Implement `create_initial_admin` production-safe command
-- [ ] Implement idempotent `seed_demo_data` (`--reset`, `DEBUG=False` guard, service-layer seeding, 120 days history + 7 days ahead, 1 admin, 4 staff, 18 farmers, 4 Punjab centres, 60+ bookings, live queue today, 5 crops + price history, procurements, partial/paid/pending payments, notifications, audit logs, receipts)
-- [ ] Built-in consistency check & run twice without duplicates
-- [ ] Commit Phase 3
+- [x] Implement `create_initial_admin` production-safe command
+- [x] Implement idempotent `seed_demo_data` (`--reset`, `DEBUG=False` guard, service-layer seeding, 120 days history + 7 days ahead, 1 admin, 4 staff, 18 farmers, 4 Punjab centres, 60+ bookings, live queue today, 5 crops + price history, procurements, partial/paid/pending payments, notifications, audit logs, receipts)
+- [x] Built-in consistency check & run twice without duplicates
+- [x] Commit Phase 3
 
 ## Phase 4: Frontend Design System & Layouts
 - [ ] Install Tailwind CSS, Lucide React, React Hook Form, Recharts, Vitest + React Testing Library

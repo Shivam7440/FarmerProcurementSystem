@@ -70,7 +70,7 @@
 - [x] Commit Phase 7
 
 ## Phase 8: Clean-Environment Verification & Final Documentation
-- [ ] Rewrite `README.md` to match real implementation
-- [ ] Add `docs/INTERVIEW_NOTES.md`
-- [ ] Clean-environment verification (fresh venv/DB check following README)
-- [ ] Commit Phase 8
+- [x] Rewrite `README.md` to match real implementation
+- [x] Add `docs/INTERVIEW_NOTES.md`
+- [x] Clean-environment verification (fresh Python 3.14 virtualenv install, `manage.py check`, `migrate`, `seed_demo_data --reset`, and 14/14 `pytest` pass)
+- [x] Commit Phase 8

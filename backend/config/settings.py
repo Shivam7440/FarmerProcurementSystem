@@ -100,9 +100,10 @@ SPECTACULAR_SETTINGS = {
 
 CORS_ALLOWED_ORIGINS = config(
     'CORS_ALLOWED_ORIGINS',
-    default='http://localhost:5173,http://127.0.0.1:5173',
+    default='http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174',
     cast=Csv(),
 )
+CORS_ALLOWED_ORIGIN_REGEXES = [r'^http://(localhost|127\.0\.0\.1):\d+$'] if DEBUG else []
 CORS_ALLOW_CREDENTIALS = True
 
 BOOKING_CANCEL_CUTOFF_HOURS = config('BOOKING_CANCEL_CUTOFF_HOURS', default=2, cast=int)

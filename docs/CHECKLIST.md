@@ -8,22 +8,22 @@
 - [x] Commit Phase 0
 
 ## Phase 1: Backend Core (P0 + Infrastructure)
-- [ ] Create `docker-compose.yml` (PostgreSQL 16 + Redis 7) and start services
-- [ ] Create `backend/.env.example` and update `backend/.env`
-- [ ] Update `backend/requirements.txt` & root `requirements.txt` (Django, DRF, SimpleJWT, psycopg, Channels, channels-redis, drf-spectacular, pytest-django, ruff)
-- [ ] Implement PostgreSQL models & migrations across `core`, `accounts`, `procurement`, `queue_management`, `payments`, `notifications`, `audit`
-- [ ] Implement `StandardJSONRenderer`, `custom_exception_handler`, pagination `{ count, next, previous, results }`, `/api/v1/` routing, and `drf-spectacular` Swagger (`/api/docs/`, `/api/schema/`)
-- [ ] Implement P0 services & endpoints:
-  - [ ] Auth (register farmer, email/phone login + rate limit, refresh rotation + blacklist, logout, me, profile, change password, deactivated user rejection)
-  - [ ] Role & centre-scoped permissions + Admin user/staff management
-  - [ ] Centres & Slots (overlap prevention, centre codes, active/past guards)
-  - [ ] Bookings & Queue state machine (`confirmed -> waiting -> called -> serving -> completed`, `cancelled` cutoff, `no_show`, atomic token `CODE-MMDD-NNN`, overlap prevention, `Call Next` with concurrency guard, 30-day average service ETA)
-  - [ ] Crop Price management (effective dates, history)
-  - [ ] Procurement (`Decimal`, reference price + override validation, walk-in support, atomic booking completion + receipt generation)
-  - [ ] Installment Payments (`PaymentEntry`, derived status `pending`/`partial`/`paid`, overpayment/duplicate/idempotency protection)
-  - [ ] Notifications & Audit Logs
-- [ ] Run migrations, `manage.py check`, Swagger schema check, P0 pytest suite
-- [ ] Commit Phase 1
+- [x] Create `docker-compose.yml` (PostgreSQL 16 + Redis 7) and start services
+- [x] Create `backend/.env.example` and update `backend/.env`
+- [x] Update `backend/requirements.txt` & root `requirements.txt` (Django, DRF, SimpleJWT, psycopg, Channels, channels-redis, drf-spectacular, pytest-django, ruff)
+- [x] Implement PostgreSQL models & migrations across `core`, `accounts`, `procurement`, `queue_management`, `payments`, `notifications`, `audit`
+- [x] Implement `StandardJSONRenderer`, `custom_exception_handler`, pagination `{ count, next, previous, results }`, `/api/v1/` routing, and `drf-spectacular` Swagger (`/api/docs/`, `/api/schema/`)
+- [x] Implement P0 services & endpoints:
+  - [x] Auth (register farmer, email/phone login + rate limit, refresh rotation + blacklist, logout, me, profile, change password, deactivated user rejection)
+  - [x] Role & centre-scoped permissions + Admin user/staff management
+  - [x] Centres & Slots (overlap prevention, centre codes, active/past guards)
+  - [x] Bookings & Queue state machine (`confirmed -> waiting -> called -> serving -> completed`, `cancelled` cutoff, `no_show`, atomic token `CODE-MMDD-NNN`, overlap prevention, `Call Next` with concurrency guard, 30-day average service ETA)
+  - [x] Crop Price management (effective dates, history)
+  - [x] Procurement (`Decimal`, reference price + override validation, walk-in support, atomic booking completion + receipt generation)
+  - [x] Installment Payments (`PaymentEntry`, derived status `pending`/`partial`/`paid`, overpayment/duplicate/idempotency protection)
+  - [x] Notifications & Audit Logs
+- [x] Run migrations, `manage.py check`, Swagger schema check, P0 pytest suite
+- [x] Commit Phase 1
 
 ## Phase 2: Real-Time (Django Channels + Redis)
 - [ ] Implement WebSocket JWT auth (query param + subprotocol) & role/centre/ownership authorization

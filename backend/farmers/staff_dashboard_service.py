@@ -1,249 +1,159 @@
-"""
-Staff dashboard aggregation.
+from decimal import Decimal
 
-Read-only summary of today's operational picture, assembled from
-collections owned by other modules — the same "graceful aggregation"
-pattern used by farmers/dashboard_service.py in Step 4. No new
-collection is introduced; this file only queries and shapes existing
-data for the staff overview screen.
-"""
+from django.db.models import Count, F, Q, Sum
+from django.db.models.functions import Coalesce
+from django.utils import timezone
 
-from datetime import datetime, time, timedelta, timezone
-
-from core.constants import (
-    BookingStatus,
-    Collections,
-    PaymentStatus,
-    ProcurementStatus,
-)
-from core.repository import BaseRepository
-from core.serializers import serialize_documents
+from accounts.models import FarmerProfile
+from accounts.permissions import get_assigned_centre_ids
+from core.constants import BookingStatus, PaymentStatus, Roles
+from core.exceptions import NotFoundException
+from payments.models import PaymentEntry
+from payments.serializers import PaymentEntrySerializer
+from procurement.models import Procurement, ProcurementCentre, Slot
+from procurement.serializers import ProcurementSerializer
+from queue_management.models import Booking
+from queue_management.serializers import BookingSerializer
 
 
-class _ReadRepo(BaseRepository):
-    """Generic read-only repository, instantiated per collection below."""
+def get_staff_dashboard(user):
+    today = timezone.localdate()
+    assigned = get_assigned_centre_ids(user)
 
+    bookings_qs = Booking.objects.filter(booking_date=today)
+    slots_qs = Slot.objects.select_related('centre').filter(date=today, is_active=True)
+    proc_qs = Procurement.objects.filter(procurement_date=today)
+    all_proc_qs = Procurement.objects.all()
+    pay_qs = PaymentEntry.objects.filter(payment_date__date=today)
+    centres_qs = ProcurementCentre.objects.filter(is_active=True)
 
-def _repo(collection_name):
-    return type(f'_Repo_{collection_name}', (_ReadRepo,), {'collection_name': collection_name})()
+    if assigned is not None:
+        bookings_qs = bookings_qs.filter(centre_id__in=assigned)
+        slots_qs = slots_qs.filter(centre_id__in=assigned)
+        proc_qs = proc_qs.filter(centre_id__in=assigned)
+        all_proc_qs = all_proc_qs.filter(centre_id__in=assigned)
+        pay_qs = pay_qs.filter(centre_id__in=assigned)
+        centres_qs = centres_qs.filter(id__in=assigned)
 
-
-booking_repo = _repo(Collections.BOOKINGS)
-slot_repo = _repo(Collections.SLOTS)
-centre_repo = _repo(Collections.PROCUREMENT_CENTRES)
-procurement_repo = _repo(Collections.PROCUREMENTS)
-payment_repo = _repo(Collections.PAYMENTS)
-farmer_repo = _repo(Collections.FARMERS)
-
-
-def _today_bounds():
-    """Return (start, end) datetimes spanning today, in UTC."""
-    now = datetime.now(timezone.utc)
-    start = datetime.combine(now.date(), time.min, tzinfo=timezone.utc)
-    end = start + timedelta(days=1)
-    return start, end
-
-
-def _booking_stats_today():
-    """Counts of today's bookings by status."""
-    start, end = _today_bounds()
-    filters = {'booking_date': {'$gte': start, '$lt': end}}
-
-    total = booking_repo.count(filters)
-    waiting = booking_repo.count({**filters, 'status': {'$in': [BookingStatus.BOOKED, BookingStatus.WAITING]}})
-    in_service = booking_repo.count({**filters, 'status': {'$in': [BookingStatus.CALLED, BookingStatus.PROCESSING]}})
-    completed = booking_repo.count({**filters, 'status': BookingStatus.COMPLETED})
-    cancelled = booking_repo.count({**filters, 'status': BookingStatus.CANCELLED})
-
-    return {
-        'total': total,
-        'waiting': waiting,
-        'in_service': in_service,
-        'completed': completed,
-        'cancelled': cancelled,
-    }
-
-
-def _active_slot_summaries():
-    """
-    One row per active slot scheduled today, with live queue counts —
-    powers the "Active Queues" table so staff see every centre's status
-    at a glance without opening Queue Control for each one individually.
-    """
-    start, end = _today_bounds()
-
-    slots = slot_repo.find_many(
-        {'date': {'$gte': start, '$lt': end}, 'is_active': True},
-        sort=[('start_time', 1)],
+    booking_counts = bookings_qs.aggregate(
+        total=Count('id'),
+        confirmed=Count('id', filter=Q(status=BookingStatus.CONFIRMED)),
+        waiting=Count('id', filter=Q(status=BookingStatus.WAITING)),
+        called=Count('id', filter=Q(status=BookingStatus.CALLED)),
+        serving=Count('id', filter=Q(status=BookingStatus.SERVING)),
+        completed=Count('id', filter=Q(status=BookingStatus.COMPLETED)),
+        cancelled=Count('id', filter=Q(status=BookingStatus.CANCELLED)),
+        no_show=Count('id', filter=Q(status=BookingStatus.NO_SHOW)),
     )
 
-    summaries = []
-    for slot in slots:
-        waiting_count = booking_repo.count({
-            'slot_id': slot['_id'],
-            'status': {'$in': [BookingStatus.BOOKED, BookingStatus.WAITING]},
-        })
-        in_service_count = booking_repo.count({
-            'slot_id': slot['_id'],
-            'status': {'$in': [BookingStatus.CALLED, BookingStatus.PROCESSING]},
-        })
+    slots_annotated = slots_qs.annotate(
+        waiting_count=Count('bookings', filter=Q(bookings__status=BookingStatus.WAITING)),
+        in_service_count=Count('bookings', filter=Q(bookings__status__in=BookingStatus.IN_SERVICE)),
+    ).order_by('start_time', 'id')
 
-        centre = centre_repo.find_by_id(slot['centre_id'])
+    active_slots = [
+        {
+            'slot_id': s.id,
+            'centre_id': s.centre_id,
+            'centre_code': s.centre.code,
+            'centre_name': s.centre.name,
+            'start_time': s.start_time.strftime('%H:%M:%S'),
+            'end_time': s.end_time.strftime('%H:%M:%S'),
+            'current_token': s.current_token,
+            'waiting_count': s.waiting_count,
+            'in_service_count': s.in_service_count,
+            'booked_count': s.booked_count,
+            'max_farmers': s.max_farmers,
+        }
+        for s in slots_annotated
+    ]
 
-        summaries.append({
-            'slot_id': str(slot['_id']),
-            'centre_id': str(slot['centre_id']),
-            'centre_name': centre.get('name') if centre else 'Unknown',
-            'start_time': slot['start_time'],
-            'end_time': slot['end_time'],
-            'current_token': slot.get('current_token'),
-            'waiting_count': waiting_count,
-            'in_service_count': in_service_count,
-            'booked_count': slot.get('booked_count', 0),
-            'max_farmers': slot.get('max_farmers', 0),
-        })
-
-    return summaries
-
-
-def _procurement_stats_today():
-    """Today's procurement volume and pending-review count."""
-    start, end = _today_bounds()
-    filters = {'procurement_date': {'$gte': start, '$lt': end}}
-
-    total_records = procurement_repo.count(filters)
-    pending_review = procurement_repo.count({**filters, 'status': ProcurementStatus.PENDING})
-    completed = procurement_repo.count({**filters, 'status': ProcurementStatus.COMPLETED})
-
-    quantity_result = procurement_repo.aggregate([
-        {'$match': {**filters, 'status': {'$ne': ProcurementStatus.REJECTED}}},
-        {'$group': {'_id': None, 'total_quantity': {'$sum': '$quantity'}}},
-    ])
-    total_quantity = quantity_result[0]['total_quantity'] if quantity_result else 0
+    proc_agg = proc_qs.aggregate(
+        total_records=Count('id'),
+        total_quantity=Coalesce(Sum('quantity'), Decimal('0.00')),
+        total_value=Coalesce(Sum('total_amount'), Decimal('0.00')),
+    )
+    pending_proc = all_proc_qs.exclude(payment_status=PaymentStatus.PAID).aggregate(
+        pending_count=Count('id'),
+        pending_amount=Coalesce(Sum(F('total_amount') - F('paid_amount')), Decimal('0.00')),
+    )
+    pay_agg = pay_qs.aggregate(
+        paid_count=Count('id'),
+        paid_total=Coalesce(Sum('amount'), Decimal('0.00')),
+    )
 
     return {
-        'total_records': total_records,
-        'pending_review': pending_review,
-        'completed': completed,
-        'total_quantity': round(float(total_quantity), 2),
-    }
-
-
-def _payment_stats_today():
-    """Today's payment volume, split by status."""
-    start, end = _today_bounds()
-    filters = {'created_at': {'$gte': start, '$lt': end}}
-
-    pending_count = payment_repo.count({**filters, 'status': PaymentStatus.PENDING})
-
-    paid_result = payment_repo.aggregate([
-        {'$match': {**filters, 'status': PaymentStatus.PAID}},
-        {'$group': {'_id': None, 'total': {'$sum': '$amount'}, 'count': {'$sum': 1}}},
-    ])
-    paid_total = paid_result[0]['total'] if paid_result else 0
-    paid_count = paid_result[0]['count'] if paid_result else 0
-
-    return {
-        'pending_count': pending_count,
-        'paid_count': paid_count,
-        'paid_total': round(float(paid_total), 2),
-    }
-
-
-def get_staff_dashboard():
-    """
-    Assemble the complete staff dashboard payload:
-        booking_stats      - today's bookings by status
-        active_slots        - live per-slot queue summaries
-        procurement_stats   - today's procurement volume
-        payment_stats       - today's payment volume
-        active_centre_count - number of currently-active centres
-    """
-    return {
-        'booking_stats': _booking_stats_today(),
-        'active_slots': _active_slot_summaries(),
-        'procurement_stats': _procurement_stats_today(),
-        'payment_stats': _payment_stats_today(),
-        'active_centre_count': centre_repo.count({'is_active': True}),
-        'generated_at': datetime.now(timezone.utc).isoformat(),
-    }
-
-
-def list_farmers(keyword=None, page=1, page_size=20):
-    """
-    Paginated, searchable farmer directory for staff.
-
-    Searches full_name, phone, and village — the fields staff are most
-    likely to have on hand when looking someone up.
-    """
-    filters = {}
-    if keyword:
-        filters['$or'] = [
-            {'full_name': {'$regex': keyword, '$options': 'i'}},
-            {'phone': {'$regex': keyword, '$options': 'i'}},
-            {'village': {'$regex': keyword, '$options': 'i'}},
-        ]
-
-    skip = (page - 1) * page_size
-
-    farmers = farmer_repo.find_many(filters, sort=[('full_name', 1)], skip=skip, limit=page_size)
-    total = farmer_repo.count(filters)
-
-    results = []
-    for farmer in farmers:
-        booking_count = booking_repo.count({'farmer_id': farmer['_id']})
-        completed_count = booking_repo.count({
-            'farmer_id': farmer['_id'], 'status': BookingStatus.COMPLETED,
-        })
-
-        results.append({
-            **serialize_documents([farmer])[0],
-            'total_bookings': booking_count,
-            'completed_bookings': completed_count,
-        })
-
-    return {
-        'farmers': results,
-        'pagination': {
-            'page': page,
-            'page_size': page_size,
-            'total': total,
-            'total_pages': max(1, (total + page_size - 1) // page_size),
+        'booking_stats': booking_counts,
+        'active_slots': active_slots,
+        'procurement_stats': {
+            'total_records': proc_agg['total_records'],
+            'total_quantity': str(proc_agg['total_quantity']),
+            'total_value': str(proc_agg['total_value']),
         },
+        'payment_stats': {
+            'paid_count': pay_agg['paid_count'],
+            'paid_total': str(pay_agg['paid_total']),
+            'pending_count': pending_proc['pending_count'],
+            'pending_amount': str(pending_proc['pending_amount']),
+        },
+        'active_centre_count': centres_qs.count(),
+        'generated_at': timezone.now().isoformat(),
     }
 
 
-def get_farmer_detail(farmer_id):
-    """
-    Full profile plus booking history for one farmer — used by the
-    "View Details" action on the staff Farmers page.
-    """
-    from core.exceptions import NotFoundException
-    from core.validators import validate_object_id
-
-    farmer_object_id = validate_object_id(farmer_id, field_name="farmer")
-    farmer = farmer_repo.find_by_id(farmer_object_id)
-    if not farmer:
-        raise NotFoundException("Farmer not found.")
-
-    bookings = booking_repo.find_many(
-        {'farmer_id': farmer['_id']}, sort=[('created_at', -1)], limit=10,
+def list_farmers_queryset(keyword=None, district=None, village=None, ordering='user__full_name'):
+    queryset = FarmerProfile.objects.select_related('user').annotate(
+        booking_count=Count('bookings', distinct=True),
+        completed_count=Count('bookings', filter=Q(bookings__status=BookingStatus.COMPLETED), distinct=True),
     )
+    if keyword:
+        queryset = queryset.filter(
+            Q(user__full_name__icontains=keyword)
+            | Q(user__phone__icontains=keyword)
+            | Q(user__email__icontains=keyword)
+            | Q(village__icontains=keyword)
+        )
+    if district:
+        queryset = queryset.filter(district__iexact=district)
+    if village:
+        queryset = queryset.filter(village__iexact=village)
 
-    booking_summaries = []
-    for booking in bookings:
-        centre = centre_repo.find_by_id(booking['centre_id'])
-        booking_summaries.append({
-            'booking_id': str(booking['_id']),
-            'token_number': booking.get('token_number'),
-            'status': booking.get('status'),
-            'centre_name': centre.get('name') if centre else 'Unknown',
-            'booking_date': booking.get('booking_date').isoformat()
-            if booking.get('booking_date') else None,
-        })
+    allowed_orderings = {'user__full_name', '-user__full_name', 'district', 'village', '-created_at'}
+    if ordering in allowed_orderings:
+        queryset = queryset.order_by(ordering, 'id')
+    return queryset
+
+
+def get_farmer_detail(farmer_id, requesting_user):
+    farmer = FarmerProfile.objects.select_related('user').filter(pk=farmer_id).first()
+    if not farmer:
+        raise NotFoundException('Farmer profile not found.')
+
+    assigned = get_assigned_centre_ids(requesting_user) if requesting_user.role == Roles.STAFF else None
+
+    bookings_qs = Booking.objects.select_related('farmer__user', 'centre', 'slot', 'procurement').filter(farmer=farmer)
+    proc_qs = Procurement.objects.select_related('farmer__user', 'centre', 'booking', 'recorded_by').filter(farmer=farmer)
+    pay_qs = PaymentEntry.objects.select_related('procurement', 'farmer__user', 'centre', 'recorded_by').filter(farmer=farmer)
+
+    if assigned is not None:
+        bookings_qs = bookings_qs.filter(centre_id__in=assigned)
+        proc_qs = proc_qs.filter(centre_id__in=assigned)
+        pay_qs = pay_qs.filter(centre_id__in=assigned)
 
     return {
-        **serialize_documents([farmer])[0],
-        'recent_bookings': booking_summaries,
-        'total_bookings': booking_repo.count({'farmer_id': farmer['_id']}),
+        'farmer': {
+            'id': farmer.id,
+            'user_id': farmer.user_id,
+            'full_name': farmer.user.full_name,
+            'email': farmer.user.email,
+            'phone': farmer.user.phone,
+            'address': farmer.address,
+            'village': farmer.village,
+            'district': farmer.district,
+            'state': farmer.state,
+            'is_active': farmer.user.is_active,
+        },
+        'bookings': BookingSerializer(bookings_qs.order_by('-created_at')[:25], many=True).data,
+        'procurements': ProcurementSerializer(proc_qs.order_by('-procurement_date')[:25], many=True).data,
+        'payments': PaymentEntrySerializer(pay_qs.order_by('-payment_date')[:25], many=True).data,
     }

@@ -1,131 +1,162 @@
-"""
-Farmer profile and dashboard endpoints.
-
-All routes here require an authenticated FARMER. Staff and admin access
-farmer data through their own module (Step 13), with different rules.
-"""
-
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.views import APIView
 
-from accounts.permissions import IsFarmer
+from accounts.permissions import IsAdmin, IsFarmer, IsStaffOrAdmin
+from core.openapi import api_envelope
+from core.pagination import StandardPagination
 from core.responses import success_response
-from farmers import dashboard_service, services
+from farmers import dashboard_service, reports_service, services, staff_dashboard_service
+from farmers.serializers import FarmerProfileSerializer, FarmerProfileUpdateSerializer
 
 
 class ProfileView(APIView):
-    """
-    GET  /api/farmers/profile/  - fetch the logged-in farmer's profile
-    PUT  /api/farmers/profile/  - update it (partial updates supported)
-    """
-
     permission_classes = [IsFarmer]
 
+    @extend_schema(
+        tags=['Farmers'],
+        summary='Get authenticated farmer profile',
+        operation_id='v1_farmers_profile_get',
+        responses={200: api_envelope('FarmerProfileEnvelope', FarmerProfileSerializer())},
+    )
     def get(self, request):
-        profile = services.get_profile(request.user.id)
-
         return success_response(
-            message="Profile retrieved successfully.",
-            data=profile,
+            message='Profile retrieved successfully.',
+            data=services.get_profile(request.user),
         )
 
+    @extend_schema(
+        tags=['Farmers'],
+        summary='Update authenticated farmer profile',
+        operation_id='v1_farmers_profile_update',
+        request=FarmerProfileUpdateSerializer,
+        responses={200: api_envelope('FarmerProfileUpdateEnvelope', FarmerProfileSerializer())},
+    )
     def put(self, request):
-        profile = services.update_profile(request.user.id, request.data)
-
         return success_response(
-            message="Profile updated successfully.",
-            data=profile,
+            message='Profile updated successfully.',
+            data=services.update_profile(request.user, request.data),
         )
 
 
 class DashboardView(APIView):
-    """
-    GET /api/farmers/dashboard/ - all dashboard data in one request.
-
-    Returns booking, queue, procurement, payment, and statistics sections.
-    Sections whose underlying feature has no data yet return structured
-    empty values rather than being omitted, so the frontend can render
-    consistent cards without conditional key checks.
-    """
-
     permission_classes = [IsFarmer]
 
+    @extend_schema(
+        tags=['Farmers'],
+        summary='Farmer dashboard aggregate payload',
+        operation_id='v1_farmers_dashboard',
+        responses={200: api_envelope('FarmerDashboardEnvelope')},
+    )
     def get(self, request):
-        data = dashboard_service.get_dashboard(request.user.id)
-
         return success_response(
-            message="Dashboard data retrieved successfully.",
-            data=data,
+            message='Dashboard data retrieved successfully.',
+            data=dashboard_service.get_dashboard(request.user),
         )
-    # ---------------------------------------------------------------------------
-# STAFF-FACING VIEWS (Step 13)
-# ---------------------------------------------------------------------------
-from accounts.permissions import IsStaffOrAdmin  # noqa: E402
-from farmers import staff_dashboard_service  # noqa: E402
 
 
 class StaffDashboardView(APIView):
-    """
-    GET /api/farmers/staff-dashboard/
-
-    Staff/admin operational overview: today's bookings, live queue
-    summaries across all active slots, procurement and payment volume.
-    """
-
     permission_classes = [IsStaffOrAdmin]
 
+    @extend_schema(
+        tags=['Staff & Admin'],
+        summary='Staff operational dashboard (centre-scoped)',
+        operation_id='v1_staff_dashboard',
+        responses={200: api_envelope('StaffDashboardEnvelope')},
+    )
     def get(self, request):
-        data = staff_dashboard_service.get_staff_dashboard()
-        return success_response(message="Staff dashboard data retrieved.", data=data)
+        return success_response(
+            message='Staff dashboard data retrieved.',
+            data=staff_dashboard_service.get_staff_dashboard(request.user),
+        )
 
 
 class FarmerDirectoryView(APIView):
-    """
-    GET /api/farmers/directory/
-
-    Paginated, searchable farmer listing for staff. Query params:
-        q         - search keyword (name, phone, or village)
-        page, page_size
-    """
-
     permission_classes = [IsStaffOrAdmin]
 
+    @extend_schema(
+        tags=['Staff & Admin'],
+        summary='Searchable and filterable farmer directory',
+        operation_id='v1_farmers_directory_list',
+        parameters=[
+            OpenApiParameter('q', str, required=False),
+            OpenApiParameter('district', str, required=False),
+            OpenApiParameter('village', str, required=False),
+            OpenApiParameter('ordering', str, required=False),
+            OpenApiParameter('page', int, required=False),
+            OpenApiParameter('page_size', int, required=False),
+        ],
+        responses={200: FarmerProfileSerializer(many=True)},
+    )
     def get(self, request):
-        result = staff_dashboard_service.list_farmers(
+        queryset = staff_dashboard_service.list_farmers_queryset(
             keyword=request.query_params.get('q'),
-            page=int(request.query_params.get('page', 1)),
-            page_size=int(request.query_params.get('page_size', 20)),
+            district=request.query_params.get('district'),
+            village=request.query_params.get('village'),
+            ordering=request.query_params.get('ordering', 'user__full_name'),
         )
-        return success_response(message="Farmer directory retrieved.", data=result)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        return paginator.get_paginated_response(FarmerProfileSerializer(page, many=True).data)
 
 
 class FarmerDetailView(APIView):
-    """GET /api/farmers/directory/{farmer_id}/ - one farmer's profile + recent bookings."""
-
     permission_classes = [IsStaffOrAdmin]
 
+    @extend_schema(
+        tags=['Staff & Admin'],
+        summary='Get farmer detail with booking/procurement/payment history',
+        operation_id='v1_farmers_directory_detail',
+        responses={200: api_envelope('FarmerDetailEnvelope')},
+    )
     def get(self, request, farmer_id):
-        data = staff_dashboard_service.get_farmer_detail(farmer_id)
-        return success_response(message="Farmer details retrieved.", data=data)
-    # ---------------------------------------------------------------------------
-# ADMIN REPORTS (Step 14)
-# ---------------------------------------------------------------------------
-from accounts.permissions import IsAdmin  # noqa: E402
-from farmers import reports_service  # noqa: E402
+        return success_response(
+            message='Farmer details retrieved.',
+            data=staff_dashboard_service.get_farmer_detail(farmer_id, request.user),
+        )
 
 
 class SystemReportView(APIView):
-    """
-    GET /api/farmers/reports/
-
-    Admin-only system-wide report. Query params: date_from, date_to
-    (both optional — omitting both gives an all-time report).
-    """
-
     permission_classes = [IsAdmin]
 
+    @extend_schema(
+        tags=['Admin Analytics'],
+        summary='Cross-centre analytics and aggregations (Admin)',
+        operation_id='v1_admin_reports',
+        parameters=[
+            OpenApiParameter('date_from', str, required=False),
+            OpenApiParameter('date_to', str, required=False),
+            OpenApiParameter('centre_id', int, required=False),
+        ],
+        responses={200: api_envelope('SystemReportEnvelope')},
+    )
     def get(self, request):
         data = reports_service.get_system_report(
             date_from=request.query_params.get('date_from'),
             date_to=request.query_params.get('date_to'),
+            centre_id=request.query_params.get('centre_id'),
         )
-        return success_response(message="System report generated.", data=data)
+        return success_response(message='System report generated.', data=data)
+
+
+class SystemReportExportCSVView(APIView):
+    permission_classes = [IsAdmin]
+
+    @extend_schema(
+        tags=['Admin Analytics'],
+        summary='Export analytics report as CSV (Admin)',
+        operation_id='v1_admin_reports_export_csv',
+        parameters=[
+            OpenApiParameter('report_type', str, required=False),
+            OpenApiParameter('date_from', str, required=False),
+            OpenApiParameter('date_to', str, required=False),
+            OpenApiParameter('centre_id', int, required=False),
+        ],
+        responses={200: {'type': 'string', 'format': 'binary'}},
+    )
+    def get(self, request):
+        return reports_service.export_report_csv_response(
+            report_type=request.query_params.get('report_type', 'centre_performance'),
+            date_from=request.query_params.get('date_from'),
+            date_to=request.query_params.get('date_to'),
+            centre_id=request.query_params.get('centre_id'),
+        )

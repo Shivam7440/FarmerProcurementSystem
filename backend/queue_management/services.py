@@ -1,492 +1,513 @@
-"""
-Booking and token-generation business logic.
+from datetime import datetime, timedelta
 
-This is the most concurrency-sensitive module in the project. Read the
-comments in create_booking() carefully — they explain exactly how
-overbooking is prevented at the database level, per spec Section 8.
-"""
+from django.conf import settings
+from django.db import transaction
+from django.db.models import Avg, DurationField, ExpressionWrapper, F, Q
+from django.utils import timezone
 
-import logging
-
-from bson import ObjectId
-
-from core.constants import BookingStatus, Collections, SlotStatus
+from accounts.models import FarmerProfile
+from accounts.permissions import ensure_centre_access
+from core.audit import log_audit
+from core.constants import BookingStatus, NotificationType, Roles
 from core.exceptions import (
     ConflictException,
     NotFoundException,
-    ValidationException,
+    PermissionDeniedException,
 )
-from core.repository import BaseRepository
-from core.serializers import serialize_document, serialize_documents
-from queue_management.repositories import BookingRepository, CounterRepository
-from queue_management.validators import validate_booking_create
-from queue_management.broadcast import broadcast_queue_update
-
-logger = logging.getLogger(__name__)
-
-booking_repo = BookingRepository()
-counter_repo = CounterRepository()
-
-
-# ---------------------------------------------------------------------------
-# Local read/write repositories for collections owned by other modules.
-# Using BaseRepository directly (rather than importing SlotRepository from
-# procurement) keeps this module import-independent of procurement's
-# internal structure — only the collection contract is shared.
-# ---------------------------------------------------------------------------
-
-class _SlotRepo(BaseRepository):
-    collection_name = Collections.SLOTS
+from notifications.services import notify
+from procurement.models import Slot
+from queue_management.broadcast import broadcast_booking_called, broadcast_queue_update
+from queue_management.models import Booking
+from queue_management.serializers import (
+    BookingCancelSerializer,
+    BookingCreateSerializer,
+    BookingSerializer,
+)
 
 
-class _CentreRepo(BaseRepository):
-    collection_name = Collections.PROCUREMENT_CENTRES
+def _slot_start_datetime(slot):
+    naive = datetime.combine(slot.date, slot.start_time)
+    return timezone.make_aware(naive, timezone.get_current_timezone())
 
 
-class _FarmerRepo(BaseRepository):
-    collection_name = Collections.FARMERS
+def _slot_end_datetime(slot):
+    naive = datetime.combine(slot.date, slot.end_time)
+    return timezone.make_aware(naive, timezone.get_current_timezone())
 
 
-slot_repo = _SlotRepo()
-centre_repo = _CentreRepo()
-farmer_repo = _FarmerRepo()
+def get_average_service_minutes(centre_id):
+    cutoff = timezone.now() - timedelta(days=30)
+    avg_duration = (
+        Booking.objects.filter(
+            centre_id=centre_id,
+            status=BookingStatus.COMPLETED,
+            serving_at__isnull=False,
+            completed_at__isnull=False,
+            completed_at__gte=cutoff,
+            completed_at__gt=F('serving_at'),
+        )
+        .annotate(duration=ExpressionWrapper(F('completed_at') - F('serving_at'), output_field=DurationField()))
+        .aggregate(avg=Avg('duration'))['avg']
+    )
+    if avg_duration is None:
+        return int(settings.DEFAULT_AVG_SERVICE_MINUTES)
+    minutes = round(avg_duration.total_seconds() / 60)
+    return max(1, minutes)
 
 
-def _slot_counter_key(slot_id):
-    """Each slot gets its own token sequence, so tokens restart at 1 per slot."""
-    return f"slot_token:{slot_id}"
+def _validate_transition(booking, target_status):
+    allowed = BookingStatus.ALLOWED_TRANSITIONS.get(booking.status, set())
+    if target_status not in allowed:
+        raise ConflictException(
+            f"Cannot transition booking from '{booking.status}' to '{target_status}'."
+        )
 
 
-def _serialize_booking(booking_document):
-    """Serialize a booking and attach the human-readable centre/slot context."""
-    data = serialize_document(booking_document)
-
-    slot = slot_repo.find_by_id(booking_document['slot_id'])
-    centre = centre_repo.find_by_id(booking_document['centre_id'])
-
-    slot_data = serialize_document(slot) or {}
-    centre_data = serialize_document(centre) or {}
-
-    data['slot'] = {
-        'date': slot_data.get('date'),
-        'start_time': slot_data.get('start_time'),
-        'end_time': slot_data.get('end_time'),
-    }
-
-    data['centre'] = {
-        'id': centre_data.get('id'),
-        'name': centre_data.get('name'),
-        'location': centre_data.get('location'),
-        'contact_number': centre_data.get('contact_number'),
-    }
-
-    return data
+def _schedule_queue_broadcast(slot_id):
+    transaction.on_commit(lambda sid=slot_id: broadcast_queue_update(sid, get_queue_status(sid)))
 
 
+@transaction.atomic
 def create_booking(farmer_user, data):
-    """
-    Book a procurement slot for the authenticated farmer.
+    serializer = BookingCreateSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    slot_id = serializer.validated_data['slot_id']
 
-    Implements the full flow from spec Section 8:
-      1. Validate farmer authentication      -> caller guarantees this (IsFarmer)
-      2. Validate the selected slot           -> exists, active
-      3. Check slot availability              -> atomic reserve step below
-      4. Prevent overbooking                  -> atomic $inc with $expr guard
-      5. Prevent duplicate/conflicting bookings
-      6. Create the booking
-      7. Generate a unique token number        -> atomic per-slot counter
-      8. Assign queue position
-      9. Send booking confirmation notification
-      10. Return booking confirmation
+    farmer = FarmerProfile.objects.select_for_update().select_related('user').filter(user=farmer_user).first()
+    if not farmer:
+        raise NotFoundException('Farmer profile not found.')
 
-    Args:
-        farmer_user: the AuthUser attached to the request (request.user).
-        data: raw request body, expects {"slot_id": "..."}.
-
-    Raises:
-        NotFoundException  - slot or farmer profile missing.
-        ConflictException  - slot inactive/full, or a conflicting booking exists.
-    """
-    cleaned = validate_booking_create(data)
-    slot_id = cleaned['slot_id']
-
-    # --- Load the farmer profile (bookings reference farmer_id = farmers._id) ---
-    farmer_profile = farmer_repo.find_one({'user_id': farmer_user.object_id})
-    if not farmer_profile:
-        raise NotFoundException("Farmer profile not found.")
-
-    farmer_id = farmer_profile['_id']
-
-    # --- Validate the slot exists and is bookable at all -----------------------
-    slot = slot_repo.find_by_id(slot_id)
+    slot = Slot.objects.select_for_update().select_related('centre').filter(pk=slot_id).first()
     if not slot:
-        raise NotFoundException("The selected procurement slot does not exist.")
+        raise NotFoundException('The selected procurement slot does not exist.')
+    if not slot.is_active:
+        raise ConflictException('This procurement slot is no longer active.')
+    if not slot.centre.is_active:
+        raise ConflictException('This procurement centre is not currently active.')
 
-    if not slot.get('is_active', True):
-        raise ConflictException("This procurement slot is no longer active.")
+    now = timezone.localtime()
+    if _slot_end_datetime(slot) <= now:
+        raise ConflictException('Past procurement slots cannot be booked.')
 
-    centre = centre_repo.find_by_id(slot['centre_id'])
-    if not centre or not centre.get('is_active', True):
-        raise ConflictException(
-            "This procurement centre is not currently active."
-        )
+    if Booking.objects.filter(farmer=farmer, slot=slot, status__in=BookingStatus.ACTIVE).exists():
+        raise ConflictException('You already have an active booking for this slot.')
 
-    # --- Prevent duplicate / conflicting bookings -------------------------------
-    if booking_repo.has_active_booking_for_slot(farmer_id, slot['_id']):
-        raise ConflictException("You have already booked this slot.")
+    overlapping = Booking.objects.filter(
+        farmer=farmer,
+        booking_date=slot.date,
+        status__in=BookingStatus.ACTIVE,
+        slot__start_time__lt=slot.end_time,
+        slot__end_time__gt=slot.start_time,
+    ).exists()
+    if overlapping:
+        raise ConflictException('You already have an overlapping active booking during this time.')
 
-    if booking_repo.has_any_active_booking_same_day(farmer_id, slot['date']):
-        raise ConflictException(
-            "You already have an active booking on this date. "
-            "Cancel it before booking another slot on the same day."
-        )
+    if slot.booked_count >= slot.max_farmers:
+        raise ConflictException('This slot is already full.')
 
-    # =============================================================
-    # STEP 1: ATOMICALLY RESERVE A SEAT — this is the concurrency guard.
-    #
-    # The filter requires booked_count < max_farmers AT THE MOMENT OF
-    # THE WRITE, not at the moment we last read the document. MongoDB
-    # evaluates the filter and applies $inc as one atomic operation per
-    # document, so concurrent requests cannot both pass this check for
-    # the final open seat. Exactly one wins; the other gets None back
-    # and is rejected cleanly below.
-    # =============================================================
-    updated_slot = slot_repo.collection.find_one_and_update(
-        {
-            '_id': slot['_id'],
-            'is_active': True,
-            '$expr': {'$lt': ['$booked_count', '$max_farmers']},
-        },
-        {'$inc': {'booked_count': 1}},
-        return_document=True,
+    slot.booked_count += 1
+    slot.next_token_seq += 1
+    token_sequence = slot.next_token_seq
+    token_number = f'{slot.centre.code}-{slot.date:%m%d}-{token_sequence:03d}'
+    slot.save(update_fields=['booked_count', 'next_token_seq', 'updated_at'])
+
+    booking = Booking.objects.create(
+        farmer=farmer,
+        centre=slot.centre,
+        slot=slot,
+        booking_date=slot.date,
+        token_sequence=token_sequence,
+        token_number=token_number,
+        status=BookingStatus.CONFIRMED,
     )
 
-    if updated_slot is None:
-        # Either the slot filled up between our read above and this write,
-        # or it was deactivated in that same window. Either way: no seat.
-        raise ConflictException("This slot is already full.")
-
-    try:
-        # =============================================================
-        # STEP 2: Generate a unique, sequential token for THIS slot.
-        # Also atomic — two concurrent bookings can never receive the
-        # same token number.
-        # =============================================================
-        token_number = counter_repo.next_value(
-            _slot_counter_key(slot['_id'])
-        )
-
-        # =============================================================
-        # STEP 3: Assign queue position.
-        # Position = current token number within this slot, since tokens
-        # are issued in strict booking order and never reused.
-        # =============================================================
-        queue_position = token_number
-
-        # =============================================================
-        # STEP 4: Create the booking document.
-        # =============================================================
-        booking_id = booking_repo.create({
-            'farmer_id': farmer_id,
-            'farmer_user_id': farmer_user.object_id,
-            'centre_id': centre['_id'],
-            'slot_id': slot['_id'],
-            'booking_date': slot['date'],
-            'token_number': token_number,
-            'queue_position': queue_position,
-            'status': BookingStatus.BOOKED,
-            'cancelled_at': None,
-            'cancellation_reason': None,
-        })
-
-    except Exception as exc:
-        # =============================================================
-        # COMPENSATING ROLLBACK: token generation or booking creation
-        # failed after we already reserved a seat. Give the seat back so
-        # the slot's availability count stays accurate. This is the
-        # safety net for the (rare) case where step 2 or 3 throws.
-        # =============================================================
-        logger.error(
-            "Booking creation failed after seat reservation, rolling back: %s",
-            exc,
-        )
-
-        slot_repo.collection.update_one(
-            {'_id': slot['_id']},
-            {'$inc': {'booked_count': -1}},
-        )
-
-        raise
-
-    booking = booking_repo.find_by_id(booking_id)
-
-    # -----------------------------------------------------------------
-    # Notification: tell the farmer that their slot was booked.
-    # -----------------------------------------------------------------
-    from notifications.services import notify
-    from core.constants import NotificationType
-
     notify(
-        user_id=farmer_user.object_id,
+        user_id=farmer.user_id,
         notification_type=NotificationType.BOOKING_CONFIRMED,
-        title="Slot Booked",
-        message=(
-            f"Your slot has been booked successfully. "
-            f"Token number: #{token_number}."
-        ),
+        title='Slot Booked',
+        message=f'Your slot at {slot.centre.name} is confirmed. Token: {token_number}.',
+        metadata={'booking_id': booking.id, 'slot_id': slot.id, 'token_number': token_number},
     )
-
-    # Push the updated queue to connected clients watching this slot.
-    broadcast_queue_update(
-        slot['_id'],
-        get_queue_status(str(slot['_id']))
+    log_audit(
+        actor=farmer_user,
+        action='booking_created',
+        resource_type='booking',
+        resource_id=booking.id,
+        details={'slot_id': slot.id, 'token_number': token_number},
     )
+    _schedule_queue_broadcast(slot.id)
 
-    return _serialize_booking(booking)
+    return BookingSerializer(
+        Booking.objects.select_related('farmer__user', 'centre', 'slot', 'procurement').get(pk=booking.pk)
+    ).data
 
 
-def list_my_bookings(farmer_user, status_list=None):
-    """Return all bookings for the authenticated farmer, newest first."""
-    farmer_profile = farmer_repo.find_one(
-        {'user_id': farmer_user.object_id}
+def list_my_bookings_queryset(farmer_user, status_list=None, q=None, ordering='-created_at'):
+    queryset = Booking.objects.select_related('farmer__user', 'centre', 'slot', 'procurement').filter(
+        farmer__user=farmer_user
     )
-
-    if not farmer_profile:
-        raise NotFoundException("Farmer profile not found.")
-
-    bookings = booking_repo.find_by_farmer(
-        farmer_profile['_id'],
-        status_list,
-    )
-
-    return [_serialize_booking(booking) for booking in bookings]
-
-
-def get_booking(farmer_user, booking_id):
-    """Fetch a single booking, ensuring it belongs to the requesting farmer."""
-    farmer_profile = farmer_repo.find_one(
-        {'user_id': farmer_user.object_id}
-    )
-
-    if not farmer_profile:
-        raise NotFoundException("Farmer profile not found.")
-
-    booking = booking_repo.find_by_id(booking_id)
-
-    if not booking or booking['farmer_id'] != farmer_profile['_id']:
-        raise NotFoundException("Booking not found.")
-
-    return _serialize_booking(booking)
-
-
-def cancel_booking(farmer_user, booking_id, reason=None):
-    """
-    Cancel a booking.
-
-    Only BOOKED or WAITING bookings can be cancelled by the farmer — once
-    called (CALLED/PROCESSING) or finished (COMPLETED), cancellation no
-    longer makes sense and staff would need to intervene manually.
-
-    Frees the reserved seat on the slot by decrementing booked_count, so
-    another farmer can book it.
-    """
-    from datetime import datetime, timezone
-
-    farmer_profile = farmer_repo.find_one(
-        {'user_id': farmer_user.object_id}
-    )
-
-    if not farmer_profile:
-        raise NotFoundException("Farmer profile not found.")
-
-    booking = booking_repo.find_by_id(booking_id)
-
-    if not booking or booking['farmer_id'] != farmer_profile['_id']:
-        raise NotFoundException("Booking not found.")
-
-    if booking['status'] not in [
-        BookingStatus.BOOKED,
-        BookingStatus.WAITING,
-    ]:
-        raise ConflictException(
-            f"A booking with status '{booking['status']}' cannot be cancelled."
+    if status_list:
+        queryset = queryset.filter(status__in=status_list)
+    if q:
+        queryset = queryset.filter(
+            Q(token_number__icontains=q) | Q(centre__name__icontains=q)
         )
+    allowed_orderings = {'created_at', '-created_at', 'booking_date', '-booking_date', 'token_sequence'}
+    if ordering in allowed_orderings:
+        queryset = queryset.order_by(ordering, '-id')
+    return queryset
 
-    booking_repo.update_by_id(
-        booking_id,
-        {
-            'status': BookingStatus.CANCELLED,
-            'cancelled_at': datetime.now(timezone.utc),
-            'cancellation_reason': reason or 'Cancelled by farmer',
-        },
+
+def get_booking(user, booking_id):
+    booking = (
+        Booking.objects.select_related('farmer__user', 'centre', 'slot', 'procurement')
+        .filter(pk=booking_id)
+        .first()
     )
+    if not booking:
+        raise NotFoundException('Booking not found.')
+    if user.role == Roles.FARMER and booking.farmer.user_id != user.id:
+        raise PermissionDeniedException('You do not have permission to view this booking.')
+    if user.role == Roles.STAFF:
+        ensure_centre_access(user, booking.centre_id)
+    return BookingSerializer(booking).data
 
-    # Free the seat so someone else can book it.
-    slot_repo.collection.update_one(
-        {'_id': booking['slot_id']},
-        {'$inc': {'booked_count': -1}},
+
+@transaction.atomic
+def check_in_booking(booking_id, actor):
+    booking = (
+        Booking.objects.select_for_update()
+        .select_related('farmer__user', 'centre', 'slot')
+        .filter(pk=booking_id)
+        .first()
     )
+    if not booking:
+        raise NotFoundException('Booking not found.')
 
-    # -----------------------------------------------------------------
-    # Notification: tell the farmer that their booking was cancelled.
-    # -----------------------------------------------------------------
-    from notifications.services import notify
-    from core.constants import NotificationType
+    if actor.role == Roles.FARMER:
+        if booking.farmer.user_id != actor.id:
+            raise PermissionDeniedException('You can only check in your own booking.')
+    elif actor.role == Roles.STAFF:
+        ensure_centre_access(actor, booking.centre_id)
+
+    _validate_transition(booking, BookingStatus.WAITING)
+
+    booking.status = BookingStatus.WAITING
+    booking.checked_in_at = timezone.now()
+    booking.save(update_fields=['status', 'checked_in_at', 'updated_at'])
 
     notify(
-        user_id=farmer_user.object_id,
+        user_id=booking.farmer.user_id,
+        notification_type=NotificationType.BOOKING_CHECKED_IN,
+        title='Checked In to Queue',
+        message=f'You are now in the waiting queue with token {booking.token_number}.',
+        metadata={'booking_id': booking.id, 'slot_id': booking.slot_id, 'token_number': booking.token_number},
+    )
+    log_audit(
+        actor=actor,
+        action='booking_checked_in',
+        resource_type='booking',
+        resource_id=booking.id,
+        details={'token_number': booking.token_number},
+    )
+    _schedule_queue_broadcast(booking.slot_id)
+    return BookingSerializer(booking).data
+
+
+@transaction.atomic
+def open_checkin_window_for_slot(slot_id, actor=None):
+    slot = Slot.objects.select_for_update().filter(pk=slot_id).first()
+    if not slot:
+        raise NotFoundException('Slot not found.')
+    if actor and actor.role == Roles.STAFF:
+        ensure_centre_access(actor, slot.centre_id)
+
+    bookings = list(
+        Booking.objects.select_for_update()
+        .select_related('farmer__user')
+        .filter(slot=slot, status=BookingStatus.CONFIRMED)
+        .order_by('token_sequence')
+    )
+    now = timezone.now()
+    for booking in bookings:
+        booking.status = BookingStatus.WAITING
+        booking.checked_in_at = now
+        booking.save(update_fields=['status', 'checked_in_at', 'updated_at'])
+        log_audit(
+            actor=actor,
+            action='booking_checked_in',
+            resource_type='booking',
+            resource_id=booking.id,
+            details={'token_number': booking.token_number, 'auto_window': True},
+        )
+    if bookings:
+        _schedule_queue_broadcast(slot.id)
+    return {'checked_in_count': len(bookings)}
+
+
+@transaction.atomic
+def cancel_booking(actor, booking_id, data=None):
+    serializer = BookingCancelSerializer(data=data or {})
+    serializer.is_valid(raise_exception=True)
+    reason = serializer.validated_data.get('reason', '').strip()
+
+    booking = (
+        Booking.objects.select_for_update()
+        .select_related('farmer__user', 'centre', 'slot')
+        .filter(pk=booking_id)
+        .first()
+    )
+    if not booking:
+        raise NotFoundException('Booking not found.')
+
+    if actor.role == Roles.FARMER:
+        if booking.farmer.user_id != actor.id:
+            raise PermissionDeniedException('You can only cancel your own booking.')
+        cutoff = _slot_start_datetime(booking.slot) - timedelta(hours=settings.BOOKING_CANCEL_CUTOFF_HOURS)
+        if timezone.localtime() > cutoff:
+            raise ConflictException(
+                f'Bookings cannot be cancelled within {settings.BOOKING_CANCEL_CUTOFF_HOURS} hours of slot start.'
+            )
+    elif actor.role == Roles.STAFF:
+        ensure_centre_access(actor, booking.centre_id)
+
+    _validate_transition(booking, BookingStatus.CANCELLED)
+
+    slot = Slot.objects.select_for_update().get(pk=booking.slot_id)
+    if slot.booked_count > 0:
+        slot.booked_count -= 1
+        slot.save(update_fields=['booked_count', 'updated_at'])
+
+    booking.status = BookingStatus.CANCELLED
+    booking.cancelled_at = timezone.now()
+    booking.cancellation_reason = reason or f'Cancelled by {actor.role.lower()}'
+    booking.save(update_fields=['status', 'cancelled_at', 'cancellation_reason', 'updated_at'])
+
+    notify(
+        user_id=booking.farmer.user_id,
         notification_type=NotificationType.BOOKING_CANCELLED,
-        title="Booking Cancelled",
-        message=(
-            f"Your booking (Token #{booking['token_number']}) "
-            f"has been cancelled."
-        ),
+        title='Booking Cancelled',
+        message=f'Your booking ({booking.token_number}) has been cancelled.',
+        metadata={'booking_id': booking.id, 'token_number': booking.token_number},
     )
-
-    # Broadcast the updated queue.
-    broadcast_queue_update(
-        booking['slot_id'],
-        get_queue_status(str(booking['slot_id']))
+    log_audit(
+        actor=actor,
+        action='booking_cancelled',
+        resource_type='booking',
+        resource_id=booking.id,
+        details={'reason': booking.cancellation_reason, 'token_number': booking.token_number},
     )
-
-    return _serialize_booking(
-        booking_repo.find_by_id(booking_id)
-    )
+    _schedule_queue_broadcast(slot.id)
+    return BookingSerializer(booking).data
 
 
-# ---------------------------------------------------------------------------
-# QUEUE MANAGEMENT (Step 8)
-# ---------------------------------------------------------------------------
-
-from core.validators import validate_object_id  # noqa: E402
-
-
-def _booking_brief(booking):
-    """Compact representation of a booking for queue-list display."""
-    farmer = farmer_repo.find_by_id(booking['farmer_id'])
-
+def _brief_booking(booking, avg_service_minutes, waiting_index=None):
     return {
-        'booking_id': str(booking['_id']),
-        'token_number': booking.get('token_number'),
-        'queue_position': booking.get('queue_position'),
-        'farmer_name': farmer.get('full_name') if farmer else 'Unknown',
-        'status': booking.get('status'),
+        'booking_id': booking.id,
+        'token_number': booking.token_number,
+        'token_sequence': booking.token_sequence,
+        'farmer_id': booking.farmer_id,
+        'farmer_name': booking.farmer.user.full_name,
+        'farmer_phone': booking.farmer.user.phone,
+        'status': booking.status,
+        'called_at': booking.called_at.isoformat() if booking.called_at else None,
+        'serving_at': booking.serving_at.isoformat() if booking.serving_at else None,
+        'people_ahead': waiting_index if waiting_index is not None else 0,
+        'estimated_wait_minutes': (waiting_index * avg_service_minutes) if waiting_index is not None else 0,
     }
 
 
-def get_queue_status(slot_id):
-    """
-    Return the full queue picture for one slot: who's being served, who's
-    waiting, and how many. Used by both the staff Queue Control screen and
-    (from Step 9) the farmer's live queue page.
-    """
-    slot_object_id = validate_object_id(
-        slot_id,
-        field_name="slot",
+def get_queue_status(slot_id, requesting_user=None):
+    slot = Slot.objects.select_related('centre').filter(pk=slot_id).first()
+    if not slot:
+        raise NotFoundException('Procurement slot not found.')
+
+    if requesting_user is not None:
+        if requesting_user.role == Roles.FARMER:
+            has_booking = Booking.objects.filter(slot=slot, farmer__user=requesting_user).exists()
+            if not has_booking:
+                raise PermissionDeniedException('You can only view the queue for a slot you have booked.')
+        elif requesting_user.role == Roles.STAFF:
+            ensure_centre_access(requesting_user, slot.centre_id)
+
+    avg_minutes = get_average_service_minutes(slot.centre_id)
+    bookings = list(
+        Booking.objects.select_related('farmer__user')
+        .filter(slot=slot)
+        .order_by('token_sequence')
     )
 
-    slot = slot_repo.find_by_id(slot_object_id)
-
-    if not slot:
-        raise NotFoundException("Procurement slot not found.")
-
-    centre = centre_repo.find_by_id(slot['centre_id'])
-
-    waiting = booking_repo.find_waiting(slot['_id'])
-    in_service = booking_repo.find_in_service(slot['_id'])
+    waiting = [b for b in bookings if b.status == BookingStatus.WAITING]
+    confirmed = [b for b in bookings if b.status == BookingStatus.CONFIRMED]
+    in_service = [b for b in bookings if b.status in BookingStatus.IN_SERVICE]
+    history = [b for b in bookings if b.status in BookingStatus.TERMINAL]
 
     return {
-        'slot': serialize_document(slot),
-        'centre': serialize_document(centre),
-        'current_token': slot.get('current_token'),
-        'currently_serving': [
-            _booking_brief(b) for b in in_service
-        ],
-        'waiting': [
-            _booking_brief(b) for b in waiting
-        ],
-        'waiting_count': len(waiting),
-    }
-
-
-def call_next(slot_id):
-    """
-    Advance the queue for a slot: atomically claim the next waiting
-    booking, mark it CALLED, and update the slot's current_token.
-
-    Raises:
-        NotFoundException  - slot doesn't exist.
-        ConflictException  - no one is waiting in this queue.
-    """
-    slot_object_id = validate_object_id(
-        slot_id,
-        field_name="slot",
-    )
-
-    slot = slot_repo.find_by_id(slot_object_id)
-
-    if not slot:
-        raise NotFoundException("Procurement slot not found.")
-
-    # === THE ATOMIC CLAIM — see repositories.py for the concurrency note ===
-    next_booking = booking_repo.call_next_atomic(slot['_id'])
-
-    if next_booking is None:
-        raise ConflictException(
-            "There are no farmers waiting in this queue."
-        )
-
-    # Update the slot's "now serving" marker so dashboards (Step 4's
-    # farmer dashboard, and this module's queue status) reflect it.
-    slot_repo.update_by_id(
-        slot['_id'],
-        {
-            'current_token': next_booking['token_number'],
+        'slot': {
+            'id': slot.id,
+            'centre_id': slot.centre_id,
+            'date': slot.date.isoformat(),
+            'start_time': slot.start_time.strftime('%H:%M:%S'),
+            'end_time': slot.end_time.strftime('%H:%M:%S'),
+            'max_farmers': slot.max_farmers,
+            'booked_count': slot.booked_count,
+            'max_concurrent_serving': slot.max_concurrent_serving,
+            'current_token': slot.current_token,
+            'is_active': slot.is_active,
         },
+        'centre': {
+            'id': slot.centre.id,
+            'code': slot.centre.code,
+            'name': slot.centre.name,
+            'location': slot.centre.location,
+        },
+        'current_token': slot.current_token,
+        'average_service_minutes': avg_minutes,
+        'currently_serving': [_brief_booking(b, avg_minutes) for b in in_service],
+        'waiting': [_brief_booking(b, avg_minutes, idx) for idx, b in enumerate(waiting)],
+        'confirmed': [_brief_booking(b, avg_minutes) for b in confirmed],
+        'history': [_brief_booking(b, avg_minutes) for b in history],
+        'waiting_count': len(waiting),
+        'confirmed_count': len(confirmed),
+    }
+
+
+@transaction.atomic
+def call_next(slot_id, actor):
+    slot = Slot.objects.select_for_update().select_related('centre').filter(pk=slot_id).first()
+    if not slot:
+        raise NotFoundException('Procurement slot not found.')
+
+    ensure_centre_access(actor, slot.centre_id)
+
+    locked_bookings = list(
+        Booking.objects.select_for_update()
+        .select_related('farmer__user')
+        .filter(slot=slot, status__in=BookingStatus.ACTIVE)
+        .order_by('token_sequence')
     )
 
-    farmer = farmer_repo.find_by_id(next_booking['farmer_id'])
-
-    # -----------------------------------------------------------------
-    # Notification: tell the farmer that their token has been called.
-    # -----------------------------------------------------------------
-    from notifications.services import notify
-    from core.constants import NotificationType
-
-    if next_booking.get('farmer_user_id'):
-        notify(
-            user_id=next_booking['farmer_user_id'],
-            notification_type=NotificationType.FARMER_CALLED,
-            title="You've Been Called!",
-            message=(
-                f"Your token #{next_booking['token_number']} has been called. "
-                f"Please proceed to the counter."
-            ),
+    active_service_count = sum(1 for b in locked_bookings if b.status in BookingStatus.IN_SERVICE)
+    if active_service_count >= slot.max_concurrent_serving:
+        raise ConflictException(
+            'A farmer is already called or being served at this counter. '
+            'Complete procurement or mark no-show before calling next.'
         )
 
-    result = {
-        'booking_id': str(next_booking['_id']),
-        'token_number': next_booking['token_number'],
-        'farmer_id': str(next_booking['farmer_id']),
-        'farmer_user_id': (
-            str(next_booking.get('farmer_user_id'))
-            if next_booking.get('farmer_user_id')
-            else None
-        ),
-        'farmer_name': (
-            farmer.get('full_name')
-            if farmer
-            else 'Unknown'
-        ),
-        'queue_position': next_booking['queue_position'],
-        'slot_id': str(slot['_id']),
+    next_booking = next((b for b in locked_bookings if b.status == BookingStatus.WAITING), None)
+    if not next_booking:
+        raise ConflictException('There are no farmers waiting in this queue.')
+
+    next_booking.status = BookingStatus.CALLED
+    next_booking.called_at = timezone.now()
+    next_booking.save(update_fields=['status', 'called_at', 'updated_at'])
+
+    slot.current_token = next_booking.token_number
+    slot.save(update_fields=['current_token', 'updated_at'])
+
+    notify(
+        user_id=next_booking.farmer.user_id,
+        notification_type=NotificationType.FARMER_CALLED,
+        title="You've Been Called!",
+        message=f'Token {next_booking.token_number} has been called at {slot.centre.name}. Please proceed to the counter.',
+        metadata={'booking_id': next_booking.id, 'slot_id': slot.id, 'token_number': next_booking.token_number},
+    )
+    log_audit(
+        actor=actor,
+        action='booking_called',
+        resource_type='booking',
+        resource_id=next_booking.id,
+        details={'slot_id': slot.id, 'token_number': next_booking.token_number},
+    )
+
+    called_payload = {
+        'booking_id': next_booking.id,
+        'slot_id': slot.id,
+        'token_number': next_booking.token_number,
+        'farmer_name': next_booking.farmer.user.full_name,
         'status': BookingStatus.CALLED,
     }
-
-    # Broadcast the fresh queue state after the queue has changed.
-    broadcast_queue_update(
-        slot['_id'],
-        get_queue_status(str(slot['_id']))
+    farmer_user_id = next_booking.farmer.user_id
+    transaction.on_commit(lambda sid=slot.id: broadcast_queue_update(sid, get_queue_status(sid)))
+    transaction.on_commit(
+        lambda sid=slot.id, uid=farmer_user_id, payload=called_payload: broadcast_booking_called(sid, uid, payload)
     )
 
-    return result
+    return BookingSerializer(next_booking).data
+
+
+@transaction.atomic
+def mark_serving(booking_id, actor):
+    booking = (
+        Booking.objects.select_for_update()
+        .select_related('farmer__user', 'centre', 'slot')
+        .filter(pk=booking_id)
+        .first()
+    )
+    if not booking:
+        raise NotFoundException('Booking not found.')
+
+    ensure_centre_access(actor, booking.centre_id)
+    _validate_transition(booking, BookingStatus.SERVING)
+
+    booking.status = BookingStatus.SERVING
+    booking.serving_at = timezone.now()
+    booking.save(update_fields=['status', 'serving_at', 'updated_at'])
+
+    notify(
+        user_id=booking.farmer.user_id,
+        notification_type=NotificationType.FARMER_SERVING,
+        title='Counter Service Started',
+        message=f'Your token {booking.token_number} is now being served at {booking.centre.name}.',
+        metadata={'booking_id': booking.id, 'slot_id': booking.slot_id, 'token_number': booking.token_number},
+    )
+    log_audit(
+        actor=actor,
+        action='booking_serving',
+        resource_type='booking',
+        resource_id=booking.id,
+        details={'token_number': booking.token_number},
+    )
+    _schedule_queue_broadcast(booking.slot_id)
+    return BookingSerializer(booking).data
+
+
+@transaction.atomic
+def mark_no_show(booking_id, actor):
+    booking = (
+        Booking.objects.select_for_update()
+        .select_related('farmer__user', 'centre', 'slot')
+        .filter(pk=booking_id)
+        .first()
+    )
+    if not booking:
+        raise NotFoundException('Booking not found.')
+
+    ensure_centre_access(actor, booking.centre_id)
+    _validate_transition(booking, BookingStatus.NO_SHOW)
+
+    booking.status = BookingStatus.NO_SHOW
+    booking.no_show_at = timezone.now()
+    booking.save(update_fields=['status', 'no_show_at', 'updated_at'])
+
+    slot = Slot.objects.select_for_update().get(pk=booking.slot_id)
+    if slot.current_token == booking.token_number:
+        slot.current_token = None
+        slot.save(update_fields=['current_token', 'updated_at'])
+
+    notify(
+        user_id=booking.farmer.user_id,
+        notification_type=NotificationType.BOOKING_NO_SHOW,
+        title='Marked as No-Show',
+        message=f'Token {booking.token_number} was marked as no-show because the counter window elapsed.',
+        metadata={'booking_id': booking.id, 'slot_id': booking.slot_id, 'token_number': booking.token_number},
+    )
+    log_audit(
+        actor=actor,
+        action='booking_no_show',
+        resource_type='booking',
+        resource_id=booking.id,
+        details={'token_number': booking.token_number},
+    )
+    _schedule_queue_broadcast(booking.slot_id)
+    return BookingSerializer(booking).data

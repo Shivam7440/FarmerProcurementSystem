@@ -1,67 +1,63 @@
-"""
-Notification API endpoints. Every route is scoped to the authenticated
-user — nobody can list or modify another user's notifications.
-"""
-
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework.views import APIView
 
 from accounts.permissions import IsAuthenticatedUser
+from core.openapi import api_envelope
+from core.pagination import StandardPagination
 from core.responses import success_response
 from notifications import services
+from notifications.serializers import NotificationSerializer
 
 
 class NotificationListView(APIView):
-    """
-    GET /api/notifications/
-
-    Query params: unread_only ("true"/"false"), page, page_size
-    """
-
     permission_classes = [IsAuthenticatedUser]
 
+    @extend_schema(
+        tags=['Notifications'],
+        summary='List current user notifications',
+        operation_id='v1_notifications_list',
+        parameters=[
+            OpenApiParameter('unread_only', bool, required=False),
+            OpenApiParameter('page', int, required=False),
+            OpenApiParameter('page_size', int, required=False),
+        ],
+        responses={200: NotificationSerializer(many=True)},
+    )
     def get(self, request):
         unread_only = request.query_params.get('unread_only', '').lower() == 'true'
-
-        result = services.list_notifications(
-            user_id=request.user.object_id,
-            unread_only=unread_only,
-            page=int(request.query_params.get('page', 1)),
-            page_size=int(request.query_params.get('page_size', 20)),
-        )
-        return success_response(message="Notifications retrieved.", data=result)
+        queryset = services.list_notifications_queryset(request.user, unread_only=unread_only)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        data = paginator.get_paginated_response(NotificationSerializer(page, many=True).data).data
+        data['unread_count'] = services.get_unread_count(request.user.id)
+        return success_response(message='Notifications retrieved.', data=data)
 
 
-class NotificationUnreadCountView(APIView):
-    """GET /api/notifications/unread-count/ — lightweight count for the navbar bell."""
-
+class NotificationReadView(APIView):
     permission_classes = [IsAuthenticatedUser]
 
-    def get(self, request):
-        count = services.get_unread_count(request.user.object_id)
-        return success_response(
-            message="Unread count retrieved.",
-            data={'unread_count': count},
-        )
-
-
-class NotificationMarkReadView(APIView):
-    """PUT /api/notifications/{id}/read/ — mark one notification as read."""
-
-    permission_classes = [IsAuthenticatedUser]
-
+    @extend_schema(
+        tags=['Notifications'],
+        summary='Mark one notification as read',
+        operation_id='v1_notifications_read',
+        request=None,
+        responses={200: api_envelope('NotificationReadEnvelope', NotificationSerializer())},
+    )
     def put(self, request, notification_id):
-        notification = services.mark_as_read(request.user.object_id, notification_id)
-        return success_response(message="Notification marked as read.", data=notification)
+        data = services.mark_as_read(request.user, notification_id)
+        return success_response(message='Notification marked as read.', data=data)
 
 
-class NotificationMarkAllReadView(APIView):
-    """PUT /api/notifications/read-all/ — mark every notification as read."""
-
+class NotificationReadAllView(APIView):
     permission_classes = [IsAuthenticatedUser]
 
+    @extend_schema(
+        tags=['Notifications'],
+        summary='Mark all notifications as read',
+        operation_id='v1_notifications_read_all',
+        request=None,
+        responses={200: api_envelope('NotificationReadAllEnvelope')},
+    )
     def put(self, request):
-        result = services.mark_all_as_read(request.user.object_id)
-        return success_response(
-            message=f"{result['marked_count']} notification(s) marked as read.",
-            data=result,
-        )
+        data = services.mark_all_as_read(request.user)
+        return success_response(message='All notifications marked as read.', data=data)

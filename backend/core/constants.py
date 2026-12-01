@@ -1,90 +1,111 @@
-"""
-Central definitions for roles, statuses, and collection names.
-
-Every module imports its status strings from here. Never hard-code a
-status string anywhere else in the project.
-"""
-
-
-class Collections:
-    """MongoDB collection names."""
-    USERS = 'users'
-    FARMERS = 'farmers'
-    STAFF = 'staff'
-    PROCUREMENT_CENTRES = 'procurement_centres'
-    SLOTS = 'slots'
-    BOOKINGS = 'bookings'
-    PROCUREMENTS = 'procurements'
-    PAYMENTS = 'payments'
-    NOTIFICATIONS = 'notifications'
-    COUNTERS = 'counters'
-    TOKEN_BLACKLIST = 'token_blacklist'   # <-- ADD THIS LINE
-
-
 class Roles:
-    """User roles supported by the system."""
     FARMER = 'FARMER'
     STAFF = 'STAFF'
     ADMIN = 'ADMIN'
 
-    ALL = [FARMER, STAFF, ADMIN]
-
-
-class BookingStatus:
-    BOOKED = 'BOOKED'
-    WAITING = 'WAITING'
-    CALLED = 'CALLED'
-    PROCESSING = 'PROCESSING'
-    COMPLETED = 'COMPLETED'
-    CANCELLED = 'CANCELLED'
-
-    ALL = [BOOKED, WAITING, CALLED, PROCESSING, COMPLETED, CANCELLED]
-    # Statuses that still occupy a place in the queue.
-    ACTIVE = [BOOKED, WAITING, CALLED, PROCESSING]
-
-
-class SlotStatus:
-    ACTIVE = 'ACTIVE'
-    INACTIVE = 'INACTIVE'
-    FULL = 'FULL'
-
-    ALL = [ACTIVE, INACTIVE, FULL]
-
-
-class ProcurementStatus:
-    PENDING = 'PENDING'
-    IN_PROGRESS = 'IN_PROGRESS'
-    COMPLETED = 'COMPLETED'
-    REJECTED = 'REJECTED'
-
-    ALL = [PENDING, IN_PROGRESS, COMPLETED, REJECTED]
-
-
-class PaymentStatus:
-    PENDING = 'PENDING'
-    PROCESSING = 'PROCESSING'
-    PAID = 'PAID'
-    FAILED = 'FAILED'
-
-    ALL = [PENDING, PROCESSING, PAID, FAILED]
-
-
-class NotificationType:
-    REGISTRATION = 'REGISTRATION'
-    BOOKING_CONFIRMED = 'BOOKING_CONFIRMED'
-    BOOKING_CANCELLED = 'BOOKING_CANCELLED'
-    QUEUE_APPROACHING = 'QUEUE_APPROACHING'
-    FARMER_CALLED = 'FARMER_CALLED'
-    PROCUREMENT_COMPLETED = 'PROCUREMENT_COMPLETED'
-    PAYMENT_COMPLETED = 'PAYMENT_COMPLETED'
-
-    ALL = [
-        REGISTRATION, BOOKING_CONFIRMED, BOOKING_CANCELLED,
-        QUEUE_APPROACHING, FARMER_CALLED,
-        PROCUREMENT_COMPLETED, PAYMENT_COMPLETED,
+    CHOICES = [
+        (FARMER, 'Farmer'),
+        (STAFF, 'Staff'),
+        (ADMIN, 'Admin'),
     ]
 
 
-# Average minutes spent serving one farmer — used to estimate waiting time.
-# Tune this value based on your demo scenario.
-AVERAGE_SERVICE_MINUTES = 5
+class BookingStatus:
+    CONFIRMED = 'confirmed'
+    WAITING = 'waiting'
+    CALLED = 'called'
+    SERVING = 'serving'
+    COMPLETED = 'completed'
+    CANCELLED = 'cancelled'
+    NO_SHOW = 'no_show'
+
+    CHOICES = [
+        (CONFIRMED, 'Confirmed'),
+        (WAITING, 'Waiting'),
+        (CALLED, 'Called'),
+        (SERVING, 'Serving'),
+        (COMPLETED, 'Completed'),
+        (CANCELLED, 'Cancelled'),
+        (NO_SHOW, 'No Show'),
+    ]
+
+    ACTIVE = [CONFIRMED, WAITING, CALLED, SERVING]
+    IN_QUEUE = [WAITING]
+    IN_SERVICE = [CALLED, SERVING]
+    TERMINAL = [COMPLETED, CANCELLED, NO_SHOW]
+
+    ALLOWED_TRANSITIONS = {
+        CONFIRMED: {WAITING, CANCELLED},
+        WAITING: {CALLED, CANCELLED},
+        CALLED: {SERVING, NO_SHOW},
+        SERVING: {COMPLETED},
+        COMPLETED: set(),
+        CANCELLED: set(),
+        NO_SHOW: set(),
+    }
+
+
+class PaymentStatus:
+    PENDING = 'pending'
+    PARTIAL = 'partial'
+    PAID = 'paid'
+
+    CHOICES = [
+        (PENDING, 'Pending'),
+        (PARTIAL, 'Partial'),
+        (PAID, 'Paid'),
+    ]
+
+
+class PaymentMethod:
+    CASH = 'cash'
+    BANK_TRANSFER = 'bank_transfer'
+    UPI = 'upi'
+    CHEQUE = 'cheque'
+
+    CHOICES = [
+        (CASH, 'Cash'),
+        (BANK_TRANSFER, 'Bank Transfer'),
+        (UPI, 'UPI'),
+        (CHEQUE, 'Cheque'),
+    ]
+
+
+class CropType:
+    WHEAT = 'Wheat'
+    PADDY = 'Paddy'
+    MUSTARD = 'Mustard'
+    MAIZE = 'Maize'
+    COTTON = 'Cotton'
+
+    CHOICES = [
+        (WHEAT, 'Wheat'),
+        (PADDY, 'Paddy'),
+        (MUSTARD, 'Mustard'),
+        (MAIZE, 'Maize'),
+        (COTTON, 'Cotton'),
+    ]
+
+
+class NotificationType:
+    REGISTRATION = 'registration'
+    BOOKING_CONFIRMED = 'booking_confirmed'
+    BOOKING_CHECKED_IN = 'booking_checked_in'
+    BOOKING_CANCELLED = 'booking_cancelled'
+    BOOKING_NO_SHOW = 'booking_no_show'
+    FARMER_CALLED = 'farmer_called'
+    FARMER_SERVING = 'farmer_serving'
+    PROCUREMENT_COMPLETED = 'procurement_completed'
+    PAYMENT_RECORDED = 'payment_recorded'
+
+    CHOICES = [
+        (REGISTRATION, 'Registration'),
+        (BOOKING_CONFIRMED, 'Booking Confirmed'),
+        (BOOKING_CHECKED_IN, 'Checked In'),
+        (BOOKING_CANCELLED, 'Booking Cancelled'),
+        (BOOKING_NO_SHOW, 'No Show'),
+        (FARMER_CALLED, 'Farmer Called'),
+        (FARMER_SERVING, 'Serving Started'),
+        (PROCUREMENT_COMPLETED, 'Procurement Completed'),
+        (PAYMENT_RECORDED, 'Payment Recorded'),
+    ]

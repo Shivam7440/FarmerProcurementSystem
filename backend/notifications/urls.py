@@ -1,15 +1,9 @@
 from django.urls import path
 
-from notifications.views import (
-    NotificationListView,
-    NotificationMarkAllReadView,
-    NotificationMarkReadView,
-    NotificationUnreadCountView,
-)
+from notifications.views import NotificationListView, NotificationReadAllView, NotificationReadView
 
 urlpatterns = [
     path('', NotificationListView.as_view(), name='notification-list'),
-    path('unread-count/', NotificationUnreadCountView.as_view(), name='notification-unread-count'),
-    path('read-all/', NotificationMarkAllReadView.as_view(), name='notification-mark-all-read'),
-    path('<str:notification_id>/read/', NotificationMarkReadView.as_view(), name='notification-mark-read'),
+    path('read-all/', NotificationReadAllView.as_view(), name='notification-read-all'),
+    path('<int:notification_id>/read/', NotificationReadView.as_view(), name='notification-read'),
 ]

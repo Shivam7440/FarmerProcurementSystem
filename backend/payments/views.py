@@ -1,88 +1,118 @@
-"""
-Payment API endpoints.
-
-Staff/admin create and manage payment records. Farmers have read-only
-access to their own payment history.
-"""
-
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import status
 from rest_framework.views import APIView
 
-from accounts.permissions import IsFarmer, IsStaffOrAdmin
+from accounts.permissions import IsAuthenticatedUser, IsFarmer, IsStaffOrAdmin
+from core.openapi import api_envelope
+from core.pagination import StandardPagination
 from core.responses import success_response
 from payments import services
+from payments.serializers import PaymentCreateSerializer, PaymentEntrySerializer
 
 
 class PaymentListCreateView(APIView):
-    """
-    GET  /api/payments/  - list payment records (staff/admin, paginated)
-    POST /api/payments/  - create a payment record (staff/admin only)
+    def get_permissions(self):
+        if self.request.method == 'POST':
+            return [IsStaffOrAdmin()]
+        return [IsAuthenticatedUser()]
 
-    Query params for GET: centre_id, status, page, page_size
-    """
-
-    permission_classes = [IsStaffOrAdmin]
-
+    @extend_schema(
+        tags=['Payments'],
+        summary='List payment entries',
+        operation_id='v1_payments_list',
+        parameters=[
+            OpenApiParameter('centre_id', int, required=False),
+            OpenApiParameter('procurement_id', int, required=False),
+            OpenApiParameter('status', str, required=False),
+            OpenApiParameter('payment_method', str, required=False),
+            OpenApiParameter('q', str, required=False),
+            OpenApiParameter('ordering', str, required=False),
+            OpenApiParameter('page', int, required=False),
+            OpenApiParameter('page_size', int, required=False),
+        ],
+        responses={200: PaymentEntrySerializer(many=True)},
+    )
     def get(self, request):
-        result = services.list_payments(
+        queryset = services.list_payments_queryset(
+            user=request.user,
             centre_id=request.query_params.get('centre_id'),
-            status=request.query_params.get('status'),
-            page=int(request.query_params.get('page', 1)),
-            page_size=int(request.query_params.get('page_size', 20)),
+            procurement_id=request.query_params.get('procurement_id'),
+            status_filter=request.query_params.get('status'),
+            payment_method=request.query_params.get('payment_method'),
+            q=request.query_params.get('q'),
+            ordering=request.query_params.get('ordering', '-payment_date'),
         )
-        return success_response(message="Payment records retrieved.", data=result)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        return paginator.get_paginated_response(PaymentEntrySerializer(page, many=True).data)
 
+    @extend_schema(
+        tags=['Payments'],
+        summary='Record an installment payment (record-keeping only)',
+        operation_id='v1_payments_create',
+        request=PaymentCreateSerializer,
+        responses={201: api_envelope('PaymentCreateEnvelope', PaymentEntrySerializer())},
+    )
     def post(self, request):
-        payment = services.create_payment(request.data)
+        idempotency_header = request.headers.get('Idempotency-Key')
+        data = services.record_payment_entry(request.data, request.user, header_idempotency_key=idempotency_header)
         return success_response(
-            message="Payment record created successfully.",
-            data=payment,
-            status_code=201,
+            message='Payment entry recorded (record-keeping only).',
+            data=data,
+            status_code=status.HTTP_201_CREATED,
         )
 
 
 class PaymentDetailView(APIView):
-    """
-    GET /api/payments/{id}/ - fetch one record (staff/admin)
-    PUT /api/payments/{id}/ - update status / method / transaction ID
-    """
+    permission_classes = [IsAuthenticatedUser]
 
-    permission_classes = [IsStaffOrAdmin]
-
+    @extend_schema(
+        tags=['Payments'],
+        summary='Get payment entry detail',
+        operation_id='v1_payments_detail',
+        responses={200: api_envelope('PaymentDetailEnvelope', PaymentEntrySerializer())},
+    )
     def get(self, request, payment_id):
-        payment = services.get_payment(payment_id)
-        return success_response(message="Payment record retrieved.", data=payment)
-
-    def put(self, request, payment_id):
-        payment = services.update_payment(payment_id, request.data)
-        return success_response(message="Payment record updated.", data=payment)
-
-
-class PaymentByProcurementView(APIView):
-    """
-    GET /api/payments/by-procurement/{procurement_id}/
-
-    Used by staff to check whether a completed procurement already has a
-    payment record before showing the "Create Payment" form.
-    """
-
-    permission_classes = [IsStaffOrAdmin]
-
-    def get(self, request, procurement_id):
-        payment = services.get_payment_by_procurement(procurement_id)
         return success_response(
-            message="Payment lookup complete.",
-            data={'payment': payment},
+            message='Payment entry retrieved.',
+            data=services.get_payment_entry(payment_id, request.user),
         )
 
 
 class MyPaymentsView(APIView):
-    """GET /api/payments/my/ - the authenticated farmer's own payment history."""
-
     permission_classes = [IsFarmer]
 
+    @extend_schema(
+        tags=['Payments'],
+        summary='List farmer own payment entries',
+        operation_id='v1_payments_my',
+        responses={200: PaymentEntrySerializer(many=True)},
+    )
     def get(self, request):
-        payments = services.list_my_payments(request.user)
-        return success_response(
-            message="Payment history retrieved.",
-            data={'payments': payments},
+        queryset = services.list_payments_queryset(
+            user=request.user,
+            status_filter=request.query_params.get('status'),
+            ordering=request.query_params.get('ordering', '-payment_date'),
+        )
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        return paginator.get_paginated_response(PaymentEntrySerializer(page, many=True).data)
+
+
+class PaymentExportCSVView(APIView):
+    permission_classes = [IsStaffOrAdmin]
+
+    @extend_schema(
+        tags=['Payments'],
+        summary='Export payment entries as CSV',
+        operation_id='v1_payments_export_csv',
+        responses={200: {'type': 'string', 'format': 'binary'}},
+    )
+    def get(self, request):
+        return services.export_payments_csv_response(
+            user=request.user,
+            centre_id=request.query_params.get('centre_id'),
+            status_filter=request.query_params.get('status'),
+            payment_method=request.query_params.get('payment_method'),
+            q=request.query_params.get('q'),
         )

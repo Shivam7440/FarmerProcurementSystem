@@ -1,313 +1,315 @@
-"""
-Authentication business logic.
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken
 
-This layer owns the RULES:
-  - who may register
-  - what makes a login valid
-  - what documents get created on signup
-  - how tokens are issued and revoked
-
-It knows nothing about HTTP. Views call into it; it returns plain dicts.
-"""
-
-from datetime import datetime, timezone
-
-from bson import ObjectId
-
-from accounts.jwt_utils import (
-    ACCESS_TOKEN,
-    REFRESH_TOKEN,
-    create_token_pair,
-    decode_token,
-    get_token_expiry,
+from accounts.models import FarmerProfile, StaffProfile, User
+from accounts.serializers import (
+    ChangePasswordSerializer,
+    LoginSerializer,
+    RegisterSerializer,
+    StaffCentreAssignSerializer,
+    StaffCreateSerializer,
+    UserSerializer,
+    UserStatusSerializer,
 )
-from accounts.password import hash_password, verify_password
-from accounts.repositories import (
-    FarmerProfileRepository,
-    StaffProfileRepository,
-    TokenBlacklistRepository,
-    UserRepository,
-)
-from accounts.validators import (
-    validate_login,
-    validate_registration,
-    validate_staff_creation,
-)
-from core.constants import Roles
+from core.audit import log_audit
+from core.constants import NotificationType, Roles
 from core.exceptions import (
     AuthenticationException,
     ConflictException,
     NotFoundException,
+    ValidationException,
 )
-from core.serializers import serialize_document
-
-user_repo = UserRepository()
-farmer_repo = FarmerProfileRepository()
-staff_repo = StaffProfileRepository()
-blacklist_repo = TokenBlacklistRepository()
+from procurement.models import ProcurementCentre
 
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-def _public_user(user_document):
-    """
-    Convert a raw user document into the shape returned to clients.
-    The password hash is stripped by serialize_document's SENSITIVE_FIELDS.
-    """
-    return serialize_document(user_document)
-
-
-def _issue_session(user_document):
-    """Build the standard auth payload: user info + token pair."""
-    tokens = create_token_pair(user_document)
-
+def issue_tokens_for_user(user):
+    refresh = RefreshToken.for_user(user)
+    refresh['role'] = user.role
+    refresh['email'] = user.email
     return {
-        'user': _public_user(user_document),
-        'tokens': tokens,
+        'access': str(refresh.access_token),
+        'refresh': str(refresh),
     }
 
 
-# ---------------------------------------------------------------------------
-# Registration
-# ---------------------------------------------------------------------------
+def serialize_user(user):
+    user = User.objects.select_related('farmer_profile', 'staff_profile').prefetch_related(
+        'staff_profile__assigned_centres'
+    ).get(pk=user.pk)
+    return UserSerializer(user).data
+
+
+@transaction.atomic
 def register_farmer(data):
-    """
-    Register a new farmer.
+    serializer = RegisterSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    cleaned = serializer.validated_data
 
-    Creates TWO documents:
-      1. users    - credentials + role
-      2. farmers  - address/village/district/state profile
+    email = cleaned['email'].lower()
+    phone = cleaned['phone'].strip()
 
-    Raises:
-        ConflictException if the email or phone is already registered.
-    """
-    cleaned = validate_registration(data)
+    if User.objects.filter(email=email).exists():
+        raise ConflictException('An account with this email already exists.')
+    if User.objects.filter(phone=phone).exists():
+        raise ConflictException('An account with this phone number already exists.')
 
-    # Explicit duplicate checks give a clear message; the unique indexes
-    # created in Step 2 are the real safety net against race conditions.
-    if user_repo.email_exists(cleaned['email']):
-        raise ConflictException("An account with this email already exists.")
+    user = User.objects.create_user(
+        email=email,
+        phone=phone,
+        full_name=cleaned['full_name'],
+        password=cleaned['password'],
+        role=Roles.FARMER,
+    )
+    FarmerProfile.objects.create(
+        user=user,
+        address=cleaned.get('address', ''),
+        village=cleaned['village'].strip(),
+        district=cleaned['district'].strip(),
+        state=cleaned.get('state', 'Punjab').strip() or 'Punjab',
+    )
 
-    if user_repo.phone_exists(cleaned['phone']):
-        raise ConflictException(
-            "An account with this phone number already exists."
-        )
-
-    user_id = user_repo.create({
-        'full_name': cleaned['full_name'],
-        'email': cleaned['email'],
-        'phone': cleaned['phone'],
-        'password': hash_password(cleaned['password']),  # never plain text
-        'role': Roles.FARMER,
-        'is_active': True,
-        'last_login': None,
-    })
-
-    farmer_repo.create({
-        'user_id': ObjectId(user_id),
-        'full_name': cleaned['full_name'],
-        'phone': cleaned['phone'],
-        'address': cleaned['address'],
-        'village': cleaned['village'],
-        'district': cleaned['district'],
-        'state': cleaned['state'],
-    })
-
-    user_document = user_repo.find_by_id(user_id)
-
-    # Step 7: Registration notification
     from notifications.services import notify
-    from core.constants import NotificationType
 
     notify(
-        user_id=user_document['_id'],
+        user_id=user.id,
         notification_type=NotificationType.REGISTRATION,
-        title="Welcome!",
-        message=(
-            f"Your account has been created successfully. "
-            f"Welcome, {cleaned['full_name']}!"
-        ),
+        title='Welcome to Smart Farmer Procurement',
+        message=f"Your farmer account has been created successfully. Welcome, {user.full_name}!",
+    )
+    log_audit(
+        actor=user,
+        action='farmer_registered',
+        resource_type='user',
+        resource_id=user.id,
+        details={'email': user.email},
     )
 
-    return _issue_session(user_document)
+    return {
+        'user': serialize_user(user),
+        'tokens': issue_tokens_for_user(user),
+    }
 
 
-def create_privileged_user(data):
-    """
-    Create a STAFF or ADMIN account.
+def login_user(data, allowed_roles=None):
+    serializer = LoginSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    identifier = serializer.validated_data['identifier'].strip()
+    password = serializer.validated_data['password']
 
-    Not exposed as a public endpoint — called by the admin module and by
-    the `seed_users` management command. Staff/admin accounts must never
-    be self-registerable.
-    """
-    cleaned = validate_staff_creation(data)
-
-    if user_repo.email_exists(cleaned['email']):
-        raise ConflictException("An account with this email already exists.")
-
-    if user_repo.phone_exists(cleaned['phone']):
-        raise ConflictException(
-            "An account with this phone number already exists."
-        )
-
-    user_id = user_repo.create({
-        'full_name': cleaned['full_name'],
-        'email': cleaned['email'],
-        'phone': cleaned['phone'],
-        'password': hash_password(cleaned['password']),
-        'role': cleaned['role'],
-        'is_active': True,
-        'last_login': None,
-    })
-
-    if cleaned['role'] == Roles.STAFF:
-        # centre_id is assigned later by an admin (Step 14).
-        staff_repo.create({
-            'user_id': ObjectId(user_id),
-            'full_name': cleaned['full_name'],
-            'centre_id': None,
-        })
-
-    return _public_user(user_repo.find_by_id(user_id))
-
-
-# ---------------------------------------------------------------------------
-# Login / Logout / Refresh
-# ---------------------------------------------------------------------------
-def login(data, allowed_roles=None):
-    """
-    Authenticate a user by email-or-phone plus password.
-
-    Args:
-        data: raw request payload.
-        allowed_roles: optional list restricting which roles may use this
-            endpoint (e.g. the staff login page).
-
-    Raises:
-        AuthenticationException — deliberately using ONE generic message
-        for both "no such user" and "wrong password", so attackers cannot
-        enumerate which accounts exist.
-    """
-    cleaned = validate_login(data)
-
-    user_document = user_repo.find_by_identifier(cleaned['identifier'])
-
-    if not user_document or not verify_password(
-        cleaned['password'], user_document.get('password')
-    ):
-        raise AuthenticationException(
-            "Invalid credentials. Please try again."
-        )
-
-    if not user_document.get('is_active', True):
-        raise AuthenticationException(
-            "This account has been deactivated. Please contact the administrator."
-        )
-
-    if allowed_roles and user_document['role'] not in allowed_roles:
-        raise AuthenticationException(
-            "This account is not permitted to sign in here."
-        )
-
-    user_repo.update_last_login(
-        user_document['_id'],
-        datetime.now(timezone.utc),
+    user = (
+        User.objects.select_related('farmer_profile', 'staff_profile')
+        .prefetch_related('staff_profile__assigned_centres')
+        .filter(Q(email__iexact=identifier) | Q(phone=identifier))
+        .first()
     )
 
-    return _issue_session(user_document)
+    if not user or not user.check_password(password):
+        raise AuthenticationException('Invalid credentials. Please try again.')
+
+    if not user.is_active:
+        raise AuthenticationException('This account has been deactivated. Please contact the administrator.')
+
+    if allowed_roles and user.role not in allowed_roles:
+        raise AuthenticationException('This account is not permitted to sign in here.')
+
+    user.last_login = timezone.now()
+    user.save(update_fields=['last_login'])
+
+    return {
+        'user': UserSerializer(user).data,
+        'tokens': issue_tokens_for_user(user),
+    }
 
 
-def refresh_session(refresh_token):
-    """
-    Exchange a valid refresh token for a new token pair.
-
-    Implements REFRESH TOKEN ROTATION: the old refresh token is
-    blacklisted immediately, so a stolen token can only be used once.
-    """
-    if not refresh_token:
-        raise AuthenticationException("Refresh token is required.")
-
-    payload = decode_token(
-        refresh_token,
-        expected_type=REFRESH_TOKEN,
-    )
-
-    if blacklist_repo.is_blacklisted(payload['jti']):
-        raise AuthenticationException(
-            "This session is no longer valid. Please log in again."
-        )
-
-    user_document = user_repo.find_by_id(payload['sub'])
-
-    if not user_document or not user_document.get('is_active', True):
-        raise AuthenticationException(
-            "Account not found or deactivated."
-        )
-
-    # Rotate: revoke the token we just consumed.
-    blacklist_repo.blacklist(
-        jti=payload['jti'],
-        user_id=user_document['_id'],
-        expires_at=get_token_expiry(payload),
-    )
-
-    return _issue_session(user_document)
-
-
-def logout(refresh_token):
-    """
-    Revoke a refresh token so it can never be used again.
-
-    The access token remains technically valid until it expires (max 60
-    minutes) — that is the accepted trade-off of stateless access tokens.
-    The frontend discards it immediately on logout.
-    """
-    if not refresh_token:
-        # Nothing to revoke; treat as a successful logout rather than an
-        # error, so the client can always clear its state.
-        return
+@transaction.atomic
+def refresh_session(raw_refresh):
+    if not raw_refresh:
+        raise AuthenticationException('Refresh token is required.')
 
     try:
-        payload = decode_token(
-            refresh_token,
-            expected_type=REFRESH_TOKEN,
-        )
-    except AuthenticationException:
-        # An already-expired or malformed token needs no revocation.
+        old_token = RefreshToken(raw_refresh)
+        user_id = old_token['user_id']
+        user = User.objects.get(pk=user_id)
+    except (TokenError, KeyError, User.DoesNotExist):
+        raise AuthenticationException('This session is no longer valid. Please log in again.')
+
+    if not user.is_active:
+        raise AuthenticationException('Account has been deactivated.')
+
+    try:
+        old_token.blacklist()
+    except AttributeError:
+        pass
+
+    return {
+        'user': serialize_user(user),
+        'tokens': issue_tokens_for_user(user),
+    }
+
+
+def logout_user(raw_refresh):
+    if not raw_refresh:
+        return
+    try:
+        token = RefreshToken(raw_refresh)
+        token.blacklist()
+    except TokenError:
         return
 
-    blacklist_repo.blacklist(
-        jti=payload['jti'],
-        user_id=ObjectId(payload['sub']),
-        expires_at=get_token_expiry(payload),
+
+@transaction.atomic
+def change_password(user, data):
+    serializer = ChangePasswordSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    current_password = serializer.validated_data['current_password']
+    new_password = serializer.validated_data['new_password']
+
+    if not user.check_password(current_password):
+        raise ValidationException('Current password is incorrect.', errors={'current_password': ['Incorrect password.']})
+
+    user.set_password(new_password)
+    user.save(update_fields=['password'])
+
+    log_audit(
+        actor=user,
+        action='password_changed',
+        resource_type='user',
+        resource_id=user.id,
     )
 
 
-# ---------------------------------------------------------------------------
-# Current user
-# ---------------------------------------------------------------------------
-def get_current_user(user_id):
-    """
-    Return the authenticated user's account info plus their role-specific
-    profile, used by the frontend to restore session state on page reload.
-    """
-    user_document = user_repo.find_by_id(user_id)
+@transaction.atomic
+def create_privileged_user(data, actor=None):
+    serializer = StaffCreateSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    cleaned = serializer.validated_data
 
-    if not user_document:
-        raise NotFoundException("User account not found.")
+    email = cleaned['email'].lower()
+    phone = cleaned['phone'].strip()
 
-    result = _public_user(user_document)
+    if User.objects.filter(email=email).exists():
+        raise ConflictException('An account with this email already exists.')
+    if User.objects.filter(phone=phone).exists():
+        raise ConflictException('An account with this phone number already exists.')
 
-    if user_document['role'] == Roles.FARMER:
-        profile = farmer_repo.find_by_user_id(user_document['_id'])
-        result['profile'] = serialize_document(profile)
+    role = cleaned['role']
+    centre_ids = cleaned.get('centre_ids', [])
+    centres = []
+    if centre_ids:
+        centres = list(ProcurementCentre.objects.filter(id__in=centre_ids))
+        if len(centres) != len(set(centre_ids)):
+            raise ValidationException('One or more selected procurement centres do not exist.')
 
-    elif user_document['role'] == Roles.STAFF:
-        profile = staff_repo.find_by_user_id(user_document['_id'])
-        result['profile'] = serialize_document(profile)
+    user = User.objects.create_user(
+        email=email,
+        phone=phone,
+        full_name=cleaned['full_name'],
+        password=cleaned['password'],
+        role=role,
+    )
+    if role == Roles.STAFF:
+        staff_profile = StaffProfile.objects.create(user=user)
+        if centres:
+            staff_profile.assigned_centres.set(centres)
 
+    log_audit(
+        actor=actor,
+        action='staff_created',
+        resource_type='user',
+        resource_id=user.id,
+        details={'email': user.email, 'role': user.role, 'centre_ids': [c.id for c in centres]},
+    )
+    return serialize_user(user)
+
+
+@transaction.atomic
+def set_user_status(user_id, data, requesting_admin):
+    serializer = UserStatusSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    is_active = serializer.validated_data['is_active']
+
+    target = User.objects.filter(pk=user_id).first()
+    if not target:
+        raise NotFoundException('User account not found.')
+
+    if target.id == requesting_admin.id and not is_active:
+        raise ConflictException('You cannot deactivate your own account.')
+
+    target.is_active = is_active
+    target.save(update_fields=['is_active', 'updated_at'])
+
+    log_audit(
+        actor=requesting_admin,
+        action='user_status_changed',
+        resource_type='user',
+        resource_id=target.id,
+        details={'is_active': is_active, 'target_email': target.email},
+    )
+    return serialize_user(target)
+
+
+@transaction.atomic
+def assign_staff_centres(user_id, data, requesting_admin):
+    serializer = StaffCentreAssignSerializer(data=data)
+    serializer.is_valid(raise_exception=True)
+    validated = serializer.validated_data
+
+    target = User.objects.select_related('staff_profile').filter(pk=user_id, role=Roles.STAFF).first()
+    if not target:
+        raise NotFoundException('Staff account not found.')
+
+    staff_profile, _ = StaffProfile.objects.get_or_create(user=target)
+
+    if 'centre_ids' in validated:
+        centre_ids = validated['centre_ids']
+    elif 'centre_id' in validated:
+        centre_ids = [validated['centre_id']] if validated['centre_id'] else []
     else:
-        result['profile'] = None
+        raise ValidationException('Provide centre_ids or centre_id.')
 
-    return result
+    centres = list(ProcurementCentre.objects.filter(id__in=centre_ids))
+    if len(centres) != len(set(centre_ids)):
+        raise ValidationException('One or more selected procurement centres do not exist.')
+
+    staff_profile.assigned_centres.set(centres)
+    log_audit(
+        actor=requesting_admin,
+        action='staff_centres_assigned',
+        resource_type='user',
+        resource_id=target.id,
+        details={'centre_ids': [c.id for c in centres]},
+    )
+    return serialize_user(target)
+
+
+def list_users_queryset(role=None, is_active=None, keyword=None, ordering='-created_at'):
+    queryset = User.objects.select_related('farmer_profile', 'staff_profile').prefetch_related(
+        'staff_profile__assigned_centres'
+    )
+    if role:
+        queryset = queryset.filter(role=role.upper())
+    if is_active is not None:
+        queryset = queryset.filter(is_active=is_active)
+    if keyword:
+        queryset = queryset.filter(
+            Q(full_name__icontains=keyword) | Q(email__icontains=keyword) | Q(phone__icontains=keyword)
+        )
+    allowed_orderings = {'created_at', '-created_at', 'full_name', '-full_name', 'role', '-role'}
+    if ordering in allowed_orderings:
+        queryset = queryset.order_by(ordering, '-id')
+    return queryset
+
+
+def get_user_detail(user_id):
+    user = (
+        User.objects.select_related('farmer_profile', 'staff_profile')
+        .prefetch_related('staff_profile__assigned_centres')
+        .filter(pk=user_id)
+        .first()
+    )
+    if not user:
+        raise NotFoundException('User account not found.')
+    return UserSerializer(user).data

@@ -1,35 +1,14 @@
-"""
-Django settings for the Smart Farmer Procurement & Queue Management System.
-
-Database persistence is handled via PyMongo (MongoDB), NOT Django ORM.
-Django ORM/migrations are only used for Django's own internal needs
-(sessions, admin auth scaffolding) — application data lives in MongoDB.
-"""
-
-from pathlib import Path
 from datetime import timedelta
+from pathlib import Path
 
-from decouple import config, Csv
-
+import dj_database_url
+from decouple import Csv, config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-
-# ---------------------------------------------------------------------------
-# SECURITY
-# ---------------------------------------------------------------------------
-
-SECRET_KEY = config('SECRET_KEY')
-JWT_SECRET = config('JWT_SECRET')
-
+SECRET_KEY = config('SECRET_KEY', default='django-insecure-fallback-dev-key-change-in-prod')
 DEBUG = config('DEBUG', default=False, cast=bool)
-
-ALLOWED_HOSTS = ['*']
-
-
-# ---------------------------------------------------------------------------
-# APPLICATIONS
-# ---------------------------------------------------------------------------
+ALLOWED_HOSTS = config('ALLOWED_HOSTS', default='localhost,127.0.0.1', cast=Csv())
 
 INSTALLED_APPS = [
     'daphne',
@@ -39,11 +18,12 @@ INSTALLED_APPS = [
     'django.contrib.sessions',
     'django.contrib.messages',
     'django.contrib.staticfiles',
-
     'rest_framework',
+    'rest_framework_simplejwt',
+    'rest_framework_simplejwt.token_blacklist',
+    'drf_spectacular',
     'corsheaders',
     'channels',
-
     'core',
     'accounts',
     'farmers',
@@ -53,17 +33,10 @@ INSTALLED_APPS = [
     'notifications',
 ]
 
-
-# ---------------------------------------------------------------------------
-# MIDDLEWARE
-# ---------------------------------------------------------------------------
-
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
-
     'corsheaders.middleware.CorsMiddleware',
-
     'django.middleware.common.CommonMiddleware',
     'django.middleware.csrf.CsrfViewMiddleware',
     'django.contrib.auth.middleware.AuthenticationMiddleware',
@@ -71,20 +44,9 @@ MIDDLEWARE = [
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
 
-
-# ---------------------------------------------------------------------------
-# URL / APPLICATION CONFIG
-# ---------------------------------------------------------------------------
-
 ROOT_URLCONF = 'config.urls'
-
 WSGI_APPLICATION = 'config.wsgi.application'
 ASGI_APPLICATION = 'config.asgi.application'
-
-
-# ---------------------------------------------------------------------------
-# TEMPLATES
-# ---------------------------------------------------------------------------
 
 TEMPLATES = [
     {
@@ -102,62 +64,35 @@ TEMPLATES = [
     },
 ]
 
-
-# ---------------------------------------------------------------------------
-# DATABASE
-# ---------------------------------------------------------------------------
-# Django's SQLite database is kept only for Django's internal machinery.
-# Application data is stored in MongoDB through PyMongo.
-
 DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
-    }
+    'default': dj_database_url.config(
+        default=config(
+            'DATABASE_URL',
+            default='postgresql://fps_user:fps_password@127.0.0.1:5433/farmer_procurement_db',
+        ),
+        conn_max_age=60,
+    )
 }
 
+AUTH_USER_MODEL = 'accounts.User'
 
-# ---------------------------------------------------------------------------
-# MONGODB
-# ---------------------------------------------------------------------------
+JWT_ACCESS_TOKEN_MINUTES = config('JWT_ACCESS_TOKEN_MINUTES', default=60, cast=int)
+JWT_REFRESH_TOKEN_DAYS = config('JWT_REFRESH_TOKEN_DAYS', default=7, cast=int)
 
-MONGO_URI = config('MONGO_URI')
-MONGO_DB_NAME = config('MONGO_DB_NAME')
+SIMPLE_JWT = {
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=JWT_ACCESS_TOKEN_MINUTES),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=JWT_REFRESH_TOKEN_DAYS),
+    'ROTATE_REFRESH_TOKENS': True,
+    'BLACKLIST_AFTER_ROTATION': True,
+    'UPDATE_LAST_LOGIN': True,
+    'ALGORITHM': 'HS256',
+    'SIGNING_KEY': SECRET_KEY,
+    'AUTH_HEADER_TYPES': ('Bearer',),
+    'USER_ID_FIELD': 'id',
+    'USER_ID_CLAIM': 'user_id',
+}
 
-
-# ---------------------------------------------------------------------------
-# JWT AUTHENTICATION
-# ---------------------------------------------------------------------------
-
-JWT_ALGORITHM = 'HS256'
-
-JWT_ACCESS_TOKEN_MINUTES = config(
-    'JWT_ACCESS_TOKEN_MINUTES',
-    default=60,
-    cast=int
-)
-
-JWT_REFRESH_TOKEN_DAYS = config(
-    'JWT_REFRESH_TOKEN_DAYS',
-    default=7,
-    cast=int
-)
-
-JWT_ISSUER = 'farmer-procurement-system'
-
-
-# ---------------------------------------------------------------------------
-# DJANGO CHANNELS / REDIS
-# ---------------------------------------------------------------------------
-
-# Redis URL used by Django Channels.
-# Local Docker Redis:
-# redis://127.0.0.1:6379/0
-
-REDIS_URL = config(
-    'REDIS_URL',
-    default='redis://127.0.0.1:6379/0'
-)
+REDIS_URL = config('REDIS_URL', default='redis://127.0.0.1:6379/0')
 
 CHANNEL_LAYERS = {
     'default': {
@@ -168,89 +103,73 @@ CHANNEL_LAYERS = {
     },
 }
 
-
-# ---------------------------------------------------------------------------
-# DJANGO REST FRAMEWORK
-# ---------------------------------------------------------------------------
-
 REST_FRAMEWORK = {
     'DEFAULT_AUTHENTICATION_CLASSES': (
-        'accounts.authentication.MongoJWTAuthentication',
+        'accounts.authentication.ActiveJWTAuthentication',
     ),
-
     'DEFAULT_PERMISSION_CLASSES': (
-        'rest_framework.permissions.AllowAny',
+        'rest_framework.permissions.IsAuthenticated',
     ),
-
-    'EXCEPTION_HANDLER': 'config.expections.custom_exception_handler',
-
-    'UNAUTHENTICATED_USER': None,
+    'DEFAULT_RENDERER_CLASSES': (
+        'core.renderers.StandardJSONRenderer',
+    ),
+    'EXCEPTION_HANDLER': 'core.exceptions.custom_exception_handler',
+    'DEFAULT_PAGINATION_CLASS': 'core.pagination.StandardPagination',
+    'PAGE_SIZE': 20,
+    'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'DEFAULT_THROTTLE_RATES': {
+        'login': config('LOGIN_THROTTLE_RATE', default='10/minute'),
+        'register': config('REGISTER_THROTTLE_RATE', default='10/minute'),
+    },
 }
 
-
-# ---------------------------------------------------------------------------
-# CORS
-# ---------------------------------------------------------------------------
+SPECTACULAR_SETTINGS = {
+    'TITLE': 'Smart Farmer Procurement & Queue Management API',
+    'DESCRIPTION': 'Versioned REST API for slot booking, real-time queue management, crop procurement, installment payments, and analytics.',
+    'VERSION': '1.0.0',
+    'SERVE_INCLUDE_SCHEMA': False,
+    'COMPONENT_SPLIT_REQUEST': True,
+}
 
 CORS_ALLOWED_ORIGINS = config(
     'CORS_ALLOWED_ORIGINS',
-    cast=Csv()
+    default='http://localhost:5173,http://127.0.0.1:5173',
+    cast=Csv(),
 )
-
 CORS_ALLOW_CREDENTIALS = True
 
+AUTH_PASSWORD_VALIDATORS = [
+    {'NAME': 'django.contrib.auth.password_validation.MinimumLengthValidator', 'OPTIONS': {'min_length': 6}},
+]
 
-# ---------------------------------------------------------------------------
-# PASSWORD VALIDATION
-# ---------------------------------------------------------------------------
-
-AUTH_PASSWORD_VALIDATORS = []
-
-
-# ---------------------------------------------------------------------------
-# INTERNATIONALIZATION
-# ---------------------------------------------------------------------------
+BOOKING_CANCEL_CUTOFF_HOURS = config('BOOKING_CANCEL_CUTOFF_HOURS', default=2, cast=int)
+NO_SHOW_GRACE_MINUTES = config('NO_SHOW_GRACE_MINUTES', default=15, cast=int)
+DEFAULT_AVG_SERVICE_MINUTES = config('DEFAULT_AVG_SERVICE_MINUTES', default=10, cast=int)
+MAX_CONCURRENT_SERVING_PER_SLOT = config('MAX_CONCURRENT_SERVING_PER_SLOT', default=1, cast=int)
 
 LANGUAGE_CODE = 'en-us'
-
 TIME_ZONE = 'Asia/Kolkata'
-
 USE_I18N = True
-
 USE_TZ = True
 
-
-# ---------------------------------------------------------------------------
-# STATIC FILES
-# ---------------------------------------------------------------------------
-
 STATIC_URL = 'static/'
-
 DEFAULT_AUTO_FIELD = 'django.db.models.BigAutoField'
-
-
-# ---------------------------------------------------------------------------
-# LOGGING
-# ---------------------------------------------------------------------------
 
 LOGGING = {
     'version': 1,
     'disable_existing_loggers': False,
-
     'formatters': {
         'simple': {
             'format': '[{levelname}] {asctime} {name}: {message}',
             'style': '{',
         },
     },
-
     'handlers': {
         'console': {
             'class': 'logging.StreamHandler',
             'formatter': 'simple',
         },
     },
-
     'root': {
         'handlers': ['console'],
         'level': 'INFO',

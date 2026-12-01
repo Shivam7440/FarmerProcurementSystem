@@ -1,144 +1,246 @@
-"""
-Admin reports: cross-centre aggregation for the reports screen.
+import csv
+from datetime import date as date_cls
+from decimal import Decimal
 
-Distinct from Step 13's staff dashboard (which is scoped to "today" for
-day-to-day operational use) — this supports an arbitrary date range
-across ALL centres, for the kind of summary an admin needs when
-reviewing overall system performance.
-"""
+from django.db.models import Count, F, Q, Sum
+from django.db.models.functions import Coalesce, TruncDate, TruncMonth
+from django.http import HttpResponse
+from django.utils import timezone
 
-from datetime import datetime, timezone
-
-from core.constants import BookingStatus, Collections, PaymentStatus, ProcurementStatus
-from core.repository import BaseRepository
-from core.validators import validate_date_string
-
-
-class _ReadRepo(BaseRepository):
-    pass
+from accounts.models import User
+from core.constants import BookingStatus, PaymentStatus, Roles
+from payments.models import PaymentEntry
+from procurement.models import Procurement, ProcurementCentre
 
 
-def _repo(collection_name):
-    return type(f'_Repo_{collection_name}', (_ReadRepo,), {'collection_name': collection_name})()
+def get_system_report(date_from=None, date_to=None, centre_id=None):
+    from queue_management.models import Booking
 
+    bookings_qs = Booking.objects.all()
+    proc_qs = Procurement.objects.all()
+    pay_qs = PaymentEntry.objects.all()
+    farmers_qs = User.objects.filter(role=Roles.FARMER)
 
-user_repo = _repo(Collections.USERS)
-farmer_repo = _repo(Collections.FARMERS)
-centre_repo = _repo(Collections.PROCUREMENT_CENTRES)
-booking_repo = _repo(Collections.BOOKINGS)
-procurement_repo = _repo(Collections.PROCUREMENTS)
-payment_repo = _repo(Collections.PAYMENTS)
+    if centre_id:
+        bookings_qs = bookings_qs.filter(centre_id=centre_id)
+        proc_qs = proc_qs.filter(centre_id=centre_id)
+        pay_qs = pay_qs.filter(centre_id=centre_id)
 
-
-def _date_range_filter(field, date_from, date_to):
-    """Build a MongoDB range filter for a date field, or {} if unbounded."""
-    range_filter = {}
     if date_from:
-        range_filter['$gte'] = validate_date_string(date_from, "date_from")
+        bookings_qs = bookings_qs.filter(booking_date__gte=date_from)
+        proc_qs = proc_qs.filter(procurement_date__gte=date_from)
+        pay_qs = pay_qs.filter(payment_date__date__gte=date_from)
+        farmers_qs = farmers_qs.filter(created_at__date__gte=date_from)
+
     if date_to:
-        range_filter['$lte'] = validate_date_string(date_to, "date_to")
-    return {field: range_filter} if range_filter else {}
+        bookings_qs = bookings_qs.filter(booking_date__lte=date_to)
+        proc_qs = proc_qs.filter(procurement_date__lte=date_to)
+        pay_qs = pay_qs.filter(payment_date__date__lte=date_to)
+        farmers_qs = farmers_qs.filter(created_at__date__lte=date_to)
 
+    booking_counts = bookings_qs.aggregate(
+        total=Count('id'),
+        completed=Count('id', filter=Q(status=BookingStatus.COMPLETED)),
+        cancelled=Count('id', filter=Q(status=BookingStatus.CANCELLED)),
+        no_show=Count('id', filter=Q(status=BookingStatus.NO_SHOW)),
+    )
+    total_b = booking_counts['total'] or 0
+    completion_rate = round((booking_counts['completed'] / total_b) * 100, 1) if total_b > 0 else 0.0
 
-def get_system_report(date_from=None, date_to=None):
-    """
-    Assemble a system-wide report for the given date range (or all-time
-    if no range is given).
-    """
-    booking_date_filter = _date_range_filter('booking_date', date_from, date_to)
-    procurement_date_filter = _date_range_filter('procurement_date', date_from, date_to)
+    proc_totals = proc_qs.aggregate(
+        total_records=Count('id'),
+        total_quantity=Coalesce(Sum('quantity'), Decimal('0.00')),
+        total_value=Coalesce(Sum('total_amount'), Decimal('0.00')),
+        total_paid=Coalesce(Sum('paid_amount'), Decimal('0.00')),
+        pending_amount=Coalesce(Sum(F('total_amount') - F('paid_amount')), Decimal('0.00')),
+    )
 
-    # --- Platform totals (not date-scoped — these are lifetime counts) ---
-    total_farmers = user_repo.count({'role': 'FARMER'})
-    total_staff = user_repo.count({'role': 'STAFF'})
-    total_centres = centre_repo.count({})
-    active_centres = centre_repo.count({'is_active': True})
+    by_crop = [
+        {
+            'crop_name': row['crop_name'],
+            'total_quantity': str(row['total_quantity']),
+            'total_value': str(row['total_value']),
+            'record_count': row['record_count'],
+        }
+        for row in proc_qs.values('crop_name')
+        .annotate(
+            total_quantity=Coalesce(Sum('quantity'), Decimal('0.00')),
+            total_value=Coalesce(Sum('total_amount'), Decimal('0.00')),
+            record_count=Count('id'),
+        )
+        .order_by('-total_value')
+    ]
 
-    # --- Bookings within range ---
-    total_bookings = booking_repo.count(booking_date_filter)
-    completed_bookings = booking_repo.count({**booking_date_filter, 'status': BookingStatus.COMPLETED})
-    cancelled_bookings = booking_repo.count({**booking_date_filter, 'status': BookingStatus.CANCELLED})
+    payment_status_breakdown = [
+        {
+            'status': row['payment_status'],
+            'count': row['count'],
+            'total_amount': str(row['total_amount']),
+            'paid_amount': str(row['paid_amount']),
+        }
+        for row in proc_qs.values('payment_status')
+        .annotate(
+            count=Count('id'),
+            total_amount=Coalesce(Sum('total_amount'), Decimal('0.00')),
+            paid_amount=Coalesce(Sum('paid_amount'), Decimal('0.00')),
+        )
+        .order_by('payment_status')
+    ]
 
-    # --- Procurement within range ---
-    total_procurement_records = procurement_repo.count(procurement_date_filter)
+    daily_volume = [
+        {
+            'date': row['day'].isoformat(),
+            'quantity': str(row['quantity']),
+            'value': str(row['value']),
+            'records': row['records'],
+        }
+        for row in proc_qs.annotate(day=TruncDate('procurement_date'))
+        .values('day')
+        .annotate(
+            quantity=Coalesce(Sum('quantity'), Decimal('0.00')),
+            value=Coalesce(Sum('total_amount'), Decimal('0.00')),
+            records=Count('id'),
+        )
+        .order_by('day')
+    ]
 
-    quantity_by_crop = procurement_repo.aggregate([
-        {'$match': {**procurement_date_filter, 'status': {'$ne': ProcurementStatus.REJECTED}}},
-        {'$group': {
-            '_id': '$crop_name',
-            'total_quantity': {'$sum': '$quantity'},
-            'total_value': {'$sum': '$total_amount'},
-            'record_count': {'$sum': 1},
-        }},
-        {'$sort': {'total_value': -1}},
-    ])
+    monthly_trend = [
+        {
+            'month': row['month'].strftime('%Y-%m'),
+            'quantity': str(row['quantity']),
+            'value': str(row['value']),
+            'records': row['records'],
+        }
+        for row in proc_qs.annotate(month=TruncMonth('procurement_date'))
+        .values('month')
+        .annotate(
+            quantity=Coalesce(Sum('quantity'), Decimal('0.00')),
+            value=Coalesce(Sum('total_amount'), Decimal('0.00')),
+            records=Count('id'),
+        )
+        .order_by('month')
+    ]
 
-    # --- Payments within range (payments don't carry procurement_date,
-    #     so we scope by created_at using the same bounds for consistency) ---
-    payment_date_filter = _date_range_filter('created_at', date_from, date_to)
+    farmer_growth = [
+        {
+            'month': row['month'].strftime('%Y-%m'),
+            'registrations': row['registrations'],
+        }
+        for row in farmers_qs.annotate(month=TruncMonth('created_at'))
+        .values('month')
+        .annotate(registrations=Count('id'))
+        .order_by('month')
+    ]
 
-    paid_result = payment_repo.aggregate([
-        {'$match': {**payment_date_filter, 'status': PaymentStatus.PAID}},
-        {'$group': {'_id': None, 'total': {'$sum': '$amount'}, 'count': {'$sum': 1}}},
-    ])
-    total_paid_amount = paid_result[0]['total'] if paid_result else 0
-    total_paid_count = paid_result[0]['count'] if paid_result else 0
+    centre_filter = Q()
+    if centre_id:
+        centre_filter = Q(id=centre_id)
 
-    pending_payment_count = payment_repo.count({**payment_date_filter, 'status': PaymentStatus.PENDING})
+    booking_date_q = Q()
+    proc_date_q = Q()
+    if date_from:
+        booking_date_q &= Q(bookings__booking_date__gte=date_from)
+        proc_date_q &= Q(procurements__procurement_date__gte=date_from)
+    if date_to:
+        booking_date_q &= Q(bookings__booking_date__lte=date_to)
+        proc_date_q &= Q(procurements__procurement_date__lte=date_to)
 
-    # --- Per-centre breakdown ---
-    centres = centre_repo.find_many({}, sort=[('name', 1)])
-    centre_breakdown = []
-    for centre in centres:
-        centre_bookings = booking_repo.count({**booking_date_filter, 'centre_id': centre['_id']})
-        centre_procurement = procurement_repo.aggregate([
-            {'$match': {
-                **procurement_date_filter,
-                'centre_id': centre['_id'],
-                'status': {'$ne': ProcurementStatus.REJECTED},
-            }},
-            {'$group': {'_id': None, 'total_value': {'$sum': '$total_amount'}}},
-        ])
-        centre_breakdown.append({
-            'centre_id': str(centre['_id']),
-            'centre_name': centre['name'],
-            'is_active': centre.get('is_active', True),
-            'booking_count': centre_bookings,
-            'procurement_value': round(
-                float(centre_procurement[0]['total_value']) if centre_procurement else 0, 2
-            ),
-        })
+    centres_agg = ProcurementCentre.objects.filter(centre_filter).annotate(
+        booking_count=Count('bookings', filter=booking_date_q, distinct=True),
+        completed_count=Count(
+            'bookings',
+            filter=booking_date_q & Q(bookings__status=BookingStatus.COMPLETED),
+            distinct=True,
+        ),
+        procurement_quantity=Coalesce(Sum('procurements__quantity', filter=proc_date_q), Decimal('0.00')),
+        procurement_value=Coalesce(Sum('procurements__total_amount', filter=proc_date_q), Decimal('0.00')),
+        paid_amount=Coalesce(Sum('procurements__paid_amount', filter=proc_date_q), Decimal('0.00')),
+    ).order_by('name')
+
+    centre_breakdown = [
+        {
+            'centre_id': c.id,
+            'centre_code': c.code,
+            'centre_name': c.name,
+            'is_active': c.is_active,
+            'booking_count': c.booking_count,
+            'completed_count': c.completed_count,
+            'procurement_quantity': str(c.procurement_quantity),
+            'procurement_value': str(c.procurement_value),
+            'paid_amount': str(c.paid_amount),
+        }
+        for c in centres_agg
+    ]
+
+    pending_payment_count = proc_qs.exclude(payment_status=PaymentStatus.PAID).count()
 
     return {
         'platform_totals': {
-            'total_farmers': total_farmers,
-            'total_staff': total_staff,
-            'total_centres': total_centres,
-            'active_centres': active_centres,
+            'total_farmers': User.objects.filter(role=Roles.FARMER).count(),
+            'total_staff': User.objects.filter(role=Roles.STAFF).count(),
+            'total_centres': ProcurementCentre.objects.count(),
+            'active_centres': ProcurementCentre.objects.filter(is_active=True).count(),
         },
         'booking_summary': {
-            'total': total_bookings,
-            'completed': completed_bookings,
-            'cancelled': cancelled_bookings,
+            **booking_counts,
+            'completion_rate': completion_rate,
         },
         'procurement_summary': {
-            'total_records': total_procurement_records,
-            'by_crop': [
-                {
-                    'crop_name': row['_id'],
-                    'total_quantity': round(float(row['total_quantity']), 2),
-                    'total_value': round(float(row['total_value']), 2),
-                    'record_count': row['record_count'],
-                }
-                for row in quantity_by_crop
-            ],
+            'total_records': proc_totals['total_records'],
+            'total_quantity': str(proc_totals['total_quantity']),
+            'total_value': str(proc_totals['total_value']),
+            'by_crop': by_crop,
         },
         'payment_summary': {
-            'total_paid_amount': round(float(total_paid_amount), 2),
-            'total_paid_count': total_paid_count,
+            'total_billed': str(proc_totals['total_value']),
+            'total_paid_amount': str(proc_totals['total_paid']),
+            'pending_amount': str(proc_totals['pending_amount']),
             'pending_count': pending_payment_count,
+            'total_entries': pay_qs.count(),
+            'by_status': payment_status_breakdown,
         },
+        'daily_volume': daily_volume,
+        'monthly_trend': monthly_trend,
+        'farmer_registration_growth': farmer_growth,
         'centre_breakdown': centre_breakdown,
-        'date_range': {'from': date_from, 'to': date_to},
-        'generated_at': datetime.now(timezone.utc).isoformat(),
+        'filters': {'date_from': date_from, 'date_to': date_to, 'centre_id': centre_id},
+        'generated_at': timezone.now().isoformat(),
     }
+
+
+def export_report_csv_response(report_type='centre_performance', date_from=None, date_to=None, centre_id=None):
+    report = get_system_report(date_from=date_from, date_to=date_to, centre_id=centre_id)
+    response = HttpResponse(content_type='text/csv')
+    response['Content-Disposition'] = f'attachment; filename="analytics-{report_type}-{date_cls.today().isoformat()}.csv"'
+    writer = csv.writer(response)
+
+    if report_type == 'daily_volume':
+        writer.writerow(['Date', 'Records', 'Quantity', 'Value (INR)'])
+        for row in report['daily_volume']:
+            writer.writerow([row['date'], row['records'], row['quantity'], row['value']])
+    elif report_type == 'monthly_trend':
+        writer.writerow(['Month', 'Records', 'Quantity', 'Value (INR)'])
+        for row in report['monthly_trend']:
+            writer.writerow([row['month'], row['records'], row['quantity'], row['value']])
+    elif report_type == 'crop_distribution':
+        writer.writerow(['Crop', 'Records', 'Total Quantity', 'Total Value (INR)'])
+        for row in report['procurement_summary']['by_crop']:
+            writer.writerow([row['crop_name'], row['record_count'], row['total_quantity'], row['total_value']])
+    elif report_type == 'payment_status':
+        writer.writerow(['Payment Status', 'Procurement Count', 'Total Billed (INR)', 'Total Paid (INR)'])
+        for row in report['payment_summary']['by_status']:
+            writer.writerow([row['status'], row['count'], row['total_amount'], row['paid_amount']])
+    else:
+        writer.writerow(['Centre Code', 'Centre Name', 'Bookings', 'Completed', 'Quantity', 'Procurement Value (INR)', 'Paid Amount (INR)'])
+        for row in report['centre_breakdown']:
+            writer.writerow([
+                row['centre_code'],
+                row['centre_name'],
+                row['booking_count'],
+                row['completed_count'],
+                row['procurement_quantity'],
+                row['procurement_value'],
+                row['paid_amount'],
+            ])
+
+    return response

@@ -1,50 +1,76 @@
-"""
-Authentication API endpoints.
-
-Every view here is deliberately thin: validate/delegate/respond.
-All rules live in accounts/services.py.
-"""
-
+from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
 from rest_framework import status
 from rest_framework.permissions import AllowAny
 from rest_framework.views import APIView
 
 from accounts import services
-from accounts.permissions import IsAuthenticatedUser
+from accounts.permissions import IsAdmin, IsAuthenticatedUser
+from accounts.serializers import (
+    ChangePasswordSerializer,
+    LoginSerializer,
+    RefreshSerializer,
+    RegisterSerializer,
+    StaffCentreAssignSerializer,
+    StaffCreateSerializer,
+    UserSerializer,
+    UserStatusSerializer,
+)
+from accounts.throttles import LoginRateThrottle, RegisterRateThrottle
 from core.constants import Roles
+from core.openapi import api_envelope
+from core.pagination import StandardPagination
 from core.responses import success_response
 
 
 class RegisterView(APIView):
-    """POST /api/auth/register/ — public farmer self-registration."""
-
     permission_classes = [AllowAny]
+    throttle_classes = [RegisterRateThrottle]
 
+    @extend_schema(
+        tags=['Auth'],
+        summary='Register a new farmer account',
+        operation_id='v1_auth_register',
+        request=RegisterSerializer,
+        responses={201: api_envelope('RegisterEnvelope')},
+        examples=[
+            OpenApiExample(
+                'Farmer Registration',
+                value={
+                    'full_name': 'Harpreet Singh',
+                    'email': 'harpreet@example.com',
+                    'phone': '9876543210',
+                    'password': 'Password123',
+                    'village': 'Sahnewal',
+                    'district': 'Ludhiana',
+                    'state': 'Punjab',
+                    'address': 'Ward 4, Near Mandi Gate',
+                },
+                request_only=True,
+            )
+        ],
+    )
     def post(self, request):
         result = services.register_farmer(request.data)
-
         return success_response(
-            message="Registration successful. Welcome aboard!",
+            message='Registration successful. Welcome aboard!',
             data=result,
             status_code=status.HTTP_201_CREATED,
         )
 
 
 class LoginView(APIView):
-    """
-    POST /api/auth/login/ — login for ALL roles.
-
-    Body: { "identifier": "<email or phone>", "password": "..." }
-
-    The response includes the user's role, which the frontend uses to
-    redirect to the correct dashboard.
-    """
-
     permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
 
+    @extend_schema(
+        tags=['Auth'],
+        summary='Login with email or phone',
+        operation_id='v1_auth_login',
+        request=LoginSerializer,
+        responses={200: api_envelope('LoginEnvelope')},
+    )
     def post(self, request):
-        result = services.login(request.data)
-
+        result = services.login_user(request.data)
         return success_response(
             message=f"Welcome back, {result['user']['full_name']}!",
             data=result,
@@ -52,21 +78,18 @@ class LoginView(APIView):
 
 
 class StaffLoginView(APIView):
-    """
-    POST /api/auth/staff-login/ — dedicated staff/admin login endpoint.
-
-    Functionally the same as LoginView but rejects FARMER accounts, so the
-    staff portal cannot be used by farmers even with valid credentials.
-    """
-
     permission_classes = [AllowAny]
+    throttle_classes = [LoginRateThrottle]
 
+    @extend_schema(
+        tags=['Auth'],
+        summary='Staff and Admin login',
+        operation_id='v1_auth_staff_login',
+        request=LoginSerializer,
+        responses={200: api_envelope('StaffLoginEnvelope')},
+    )
     def post(self, request):
-        result = services.login(
-            request.data,
-            allowed_roles=[Roles.STAFF, Roles.ADMIN],
-        )
-
+        result = services.login_user(request.data, allowed_roles=[Roles.STAFF, Roles.ADMIN])
         return success_response(
             message=f"Welcome back, {result['user']['full_name']}!",
             data=result,
@@ -74,127 +97,158 @@ class StaffLoginView(APIView):
 
 
 class RefreshTokenView(APIView):
-    """
-    POST /api/auth/refresh/ — exchange a refresh token for a new pair.
-
-    Body: { "refresh": "<refresh token>" }
-    """
-
     permission_classes = [AllowAny]
 
+    @extend_schema(
+        tags=['Auth'],
+        summary='Rotate refresh token',
+        operation_id='v1_auth_refresh',
+        request=RefreshSerializer,
+        responses={200: api_envelope('RefreshEnvelope')},
+    )
     def post(self, request):
         result = services.refresh_session(request.data.get('refresh'))
-
-        return success_response(
-            message="Session refreshed.",
-            data=result,
-        )
+        return success_response(message='Session refreshed.', data=result)
 
 
 class LogoutView(APIView):
-    """
-    POST /api/auth/logout/ — revoke the supplied refresh token.
-
-    Body: { "refresh": "<refresh token>" }
-    """
-
     permission_classes = [IsAuthenticatedUser]
 
+    @extend_schema(
+        tags=['Auth'],
+        summary='Blacklist refresh token and logout',
+        operation_id='v1_auth_logout',
+        request=RefreshSerializer,
+        responses={200: api_envelope('LogoutEnvelope')},
+    )
     def post(self, request):
-        services.logout(request.data.get('refresh'))
-
-        return success_response(message="You have been logged out successfully.")
+        services.logout_user(request.data.get('refresh'))
+        return success_response(message='You have been logged out successfully.')
 
 
 class CurrentUserView(APIView):
-    """
-    GET /api/auth/me/ — return the logged-in user's account and profile.
-
-    The frontend calls this on page load to restore the session from a
-    stored token without keeping user data in localStorage.
-    """
-
     permission_classes = [IsAuthenticatedUser]
 
+    @extend_schema(
+        tags=['Auth'],
+        summary='Get authenticated user profile',
+        operation_id='v1_auth_me',
+        responses={200: api_envelope('MeEnvelope', UserSerializer())},
+    )
     def get(self, request):
-        result = services.get_current_user(request.user.id)
-
         return success_response(
-            message="User profile retrieved.",
-            data=result,
+            message='User profile retrieved.',
+            data=services.serialize_user(request.user),
         )
-    # ---------------------------------------------------------------------------
-# ADMIN-ONLY VIEWS (Step 14)
-# ---------------------------------------------------------------------------
-from accounts import admin_service  # noqa: E402
-from accounts.permissions import IsAdmin  # noqa: E402
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticatedUser]
+
+    @extend_schema(
+        tags=['Auth'],
+        summary='Change current user password',
+        operation_id='v1_auth_change_password',
+        request=ChangePasswordSerializer,
+        responses={200: api_envelope('ChangePasswordEnvelope')},
+    )
+    def put(self, request):
+        services.change_password(request.user, request.data)
+        return success_response(message='Password updated successfully.')
 
 
 class AdminUserListView(APIView):
-    """
-    GET /api/auth/admin/users/
-
-    System-wide user listing (any role). Query params:
-        role (FARMER|STAFF|ADMIN), is_active (true/false), q, page, page_size
-    """
-
     permission_classes = [IsAdmin]
 
+    @extend_schema(
+        tags=['Admin Users'],
+        summary='List all system users (Admin)',
+        operation_id='v1_admin_users_list',
+        parameters=[
+            OpenApiParameter('role', str, required=False),
+            OpenApiParameter('is_active', bool, required=False),
+            OpenApiParameter('q', str, required=False),
+            OpenApiParameter('ordering', str, required=False),
+            OpenApiParameter('page', int, required=False),
+            OpenApiParameter('page_size', int, required=False),
+        ],
+        responses={200: UserSerializer(many=True)},
+    )
     def get(self, request):
         is_active_param = request.query_params.get('is_active')
         is_active = None
-        if is_active_param is not None:
+        if is_active_param is not None and is_active_param != '':
             is_active = is_active_param.lower() == 'true'
 
-        result = admin_service.list_users(
+        queryset = services.list_users_queryset(
             role=request.query_params.get('role'),
             is_active=is_active,
             keyword=request.query_params.get('q'),
-            page=int(request.query_params.get('page', 1)),
-            page_size=int(request.query_params.get('page_size', 20)),
+            ordering=request.query_params.get('ordering', '-created_at'),
         )
-        return success_response(message="Users retrieved successfully.", data=result)
+        paginator = StandardPagination()
+        page = paginator.paginate_queryset(queryset, request)
+        return paginator.get_paginated_response(UserSerializer(page, many=True).data)
+
+
+class AdminUserDetailView(APIView):
+    permission_classes = [IsAdmin]
+
+    @extend_schema(
+        tags=['Admin Users'],
+        summary='Get user detail (Admin)',
+        operation_id='v1_admin_users_detail',
+        responses={200: api_envelope('UserDetailEnvelope', UserSerializer())},
+    )
+    def get(self, request, user_id):
+        data = services.get_user_detail(user_id)
+        return success_response(message='User details retrieved.', data=data)
 
 
 class AdminUserStatusView(APIView):
-    """PUT /api/auth/admin/users/{id}/status/ - activate/deactivate any account."""
-
     permission_classes = [IsAdmin]
 
+    @extend_schema(
+        tags=['Admin Users'],
+        summary='Activate or deactivate user account (Admin)',
+        operation_id='v1_admin_users_status',
+        request=UserStatusSerializer,
+        responses={200: api_envelope('UserStatusEnvelope', UserSerializer())},
+    )
     def put(self, request, user_id):
-        user = admin_service.set_user_status(
-            user_id, request.data.get('is_active'), request.user,
-        )
-        status_label = "activated" if user['is_active'] else "deactivated"
-        return success_response(message=f"Account {status_label} successfully.", data=user)
+        data = services.set_user_status(user_id, request.data, request.user)
+        return success_response(message='User status updated.', data=data)
 
 
 class AdminStaffCreateView(APIView):
-    """
-    POST /api/auth/admin/staff/
-
-    Create a STAFF or ADMIN account. Body matches validate_staff_creation
-    from Step 3: full_name, phone, email, password, role.
-    """
-
     permission_classes = [IsAdmin]
 
+    @extend_schema(
+        tags=['Admin Users'],
+        summary='Create staff or admin account (Admin)',
+        operation_id='v1_admin_staff_create',
+        request=StaffCreateSerializer,
+        responses={201: api_envelope('StaffCreateEnvelope', UserSerializer())},
+    )
     def post(self, request):
-        user = admin_service.create_staff_account(request.data, request.user)
+        data = services.create_privileged_user(request.data, actor=request.user)
         return success_response(
-            message=f"{user['role'].title()} account created successfully.",
-            data=user,
-            status_code=201,
+            message='Staff account created successfully.',
+            data=data,
+            status_code=status.HTTP_201_CREATED,
         )
 
 
 class AdminStaffCentreAssignView(APIView):
-    """PUT /api/auth/admin/staff/{user_id}/centre/ - assign a staff member to a centre."""
-
     permission_classes = [IsAdmin]
 
+    @extend_schema(
+        tags=['Admin Users'],
+        summary='Assign centres to staff member (Admin)',
+        operation_id='v1_admin_staff_centres',
+        request=StaffCentreAssignSerializer,
+        responses={200: api_envelope('StaffCentreAssignEnvelope', UserSerializer())},
+    )
     def put(self, request, user_id):
-        staff_profile = admin_service.assign_staff_centre(
-            user_id, request.data.get('centre_id'),
-        )
-        return success_response(message="Staff centre assignment updated.", data=staff_profile)
+        data = services.assign_staff_centres(user_id, request.data, request.user)
+        return success_response(message='Staff centre assignment updated.', data=data)
